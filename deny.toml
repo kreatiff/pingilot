@@ -2,18 +2,28 @@
 # Permissive licences only: no GPL, AGPL or LGPL anywhere in the tree.
 
 [graph]
-targets = [
-    "x86_64-pc-windows-msvc",
-    "x86_64-unknown-linux-gnu",
-]
+# Pingilot ships on Windows only; Linux CI builds just the pure crates.
+targets = ["x86_64-pc-windows-msvc"]
 
 [advisories]
 version = 2
 yanked = "warn"
+# Only flag unmaintained crates we depend on directly. Tauri's transitive
+# `unic-*` crates (RUSTSEC-2025-0075/0080/0081/0098/0100) are Tauri's to replace.
+unmaintained = "workspace"
+# Known advisories inside Tauri's own dependency tree with no safe upgrade yet
+# (checked 18 Nov 2026, tauri 2.11.6). Revisit on every Tauri upgrade and before M5.
+ignore = [
+    { id = "RUSTSEC-2026-0009", reason = "cookie 0.18 via tauri/tauri-runtime: stack-exhaustion DoS when parsing hostile cookie strings; no compatible fix" },
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml via plist (tauri build-time Info.plist handling, not used on Windows at runtime)" },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml via plist (tauri build-time Info.plist handling, not used on Windows at runtime)" },
+]
 
 [licenses]
 version = 2
 confidence-threshold = 0.8
+# Our own crates are `publish = false` and unlicensed while the repo is private.
+private = { ignore = true }
 allow = [
     "MIT",
     "MIT-0",

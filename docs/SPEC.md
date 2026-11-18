@@ -681,7 +681,7 @@ Every service page is untrusted third-party code, and so is any recipe it runs. 
 **Rules**
 
 - **No Tauri IPC for remote origins.** Capabilities apply to the sidebar's local origin only (see the M0 test in Injection layer).
-- **Sidebar UI** loads only bundled assets, under the CSP `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'`. It never loads remote content.
+- **Sidebar UI** loads only bundled assets, under the CSP `default-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'` (the `ipc:` sources are Tauri's own IPC channel). It never loads remote content.
 - **Bridge surface is minimal.** A message can only change the sender's own runtime state: badge, dialog title, media flag, a notification, or `injectJs` of a file in its own recipe's asset map. Reject any `injectJs` name with path separators or `..`.
 - **Profiles stay isolated.** Services share cookies only through an explicit `Shared` profile.
 - **Web security is never disabled.** Recipes with `disablewebsecurity` are rejected.
