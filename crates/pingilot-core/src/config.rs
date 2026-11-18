@@ -1,0 +1,563 @@
+//! Persisted configuration (`config.json`) and its load/save rules.
+//!
+//! SPEC: "Data model and storage". Runtime state (unread counts, lifecycle,
+//! titles) is never persisted here.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::ServiceId;
+
+/// Current schema version. Bump it and add a migration for every schema change.
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub schema_version: u32,
+    pub settings: Settings,
+    /// Order = sidebar order.
+    pub workspaces: Vec<Workspace>,
+    pub services: Vec<ServiceConfig>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            settings: Settings::default(),
+            workspaces: Vec::new(),
+            services: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Workspace {
+    pub id: Uuid,
+    pub name: String,
+    pub service_ids: Vec<ServiceId>,
+}
+
+impl Workspace {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::now_v7(),
+            name: name.into(),
+            service_ids: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceConfig {
+    pub id: ServiceId,
+    /// Recipe id such as "whatsapp", or "custom" for a bare URL.
+    pub recipe_id: String,
+    pub name: String,
+    /// Final URL, with `{teamId}` already substituted.
+    pub url: String,
+    pub team_id: Option<String>,
+    pub enabled: bool,
+    pub profile: ProfileRef,
+    pub notifications: NotificationPrefs,
+    pub badges: BadgePrefs,
+    pub resources: ResourcePolicy,
+    pub user_agent: Option<String>,
+    pub custom_css: Option<String>,
+    pub custom_js: Option<String>,
+    /// 1.0 = 100%.
+    pub zoom: f64,
+    pub permissions: BTreeMap<PermissionKind, Decision>,
+    pub links: LinkHandling,
+    /// 1Password fill bar and Ctrl+\.
+    pub autofill: bool,
+}
+
+impl Default for ServiceConfig {
+    fn default() -> Self {
+        Self {
+            id: Uuid::nil(),
+            recipe_id: "custom".into(),
+            name: String::new(),
+            url: String::new(),
+            team_id: None,
+            enabled: true,
+            profile: ProfileRef::Own,
+            notifications: NotificationPrefs::default(),
+            badges: BadgePrefs::default(),
+            resources: ResourcePolicy::Default,
+            user_agent: None,
+            custom_css: None,
+            custom_js: None,
+            zoom: 1.0,
+            permissions: BTreeMap::new(),
+            links: LinkHandling::Default,
+            autofill: true,
+        }
+    }
+}
+
+impl ServiceConfig {
+    pub fn new(
+        recipe_id: impl Into<String>,
+        name: impl Into<String>,
+        url: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: Uuid::now_v7(),
+            recipe_id: recipe_id.into(),
+            name: name.into(),
+            url: url.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The WebView2 profile name for this service (SPEC: "Isolation").
+    pub fn profile_name(&self) -> String {
+        match &self.profile {
+            ProfileRef::Own => format!("svc-{}", self.id),
+            ProfileRef::Shared(name) => format!("shared-{}", sanitize_profile_part(name)),
+        }
+    }
+}
+
+/// WebView2 profile names allow a limited character set and at most 64 characters.
+fn sanitize_profile_part(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    // "shared-" is 7 characters, leaving 57 for the name.
+    cleaned.chars().take(57).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileRef {
+    #[default]
+    Own,
+    Shared(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationPrefs {
+    pub enabled: bool,
+    pub sound: bool,
+    /// Off = privacy mode: title is the service name, body "New message".
+    pub show_content: bool,
+}
+
+impl Default for NotificationPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sound: true,
+            show_content: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BadgePrefs {
+    pub direct: bool,
+    pub indirect: bool,
+    pub include_in_total: bool,
+}
+
+impl Default for BadgePrefs {
+    fn default() -> Self {
+        Self {
+            direct: true,
+            indirect: true,
+            include_in_total: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourcePolicy {
+    #[default]
+    Default,
+    KeepAlive,
+    Custom {
+        suspend_min: u32,
+        hibernate_min: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionKind {
+    Notifications,
+    Camera,
+    Microphone,
+    Geolocation,
+    ClipboardRead,
+    OtherSensors,
+    Autoplay,
+    MultipleAutomaticDownloads,
+    FileReadWrite,
+    LocalFonts,
+    Midi,
+    WindowManagement,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Allow,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkHandling {
+    #[default]
+    Default,
+    AlwaysInternal,
+    AlwaysExternal,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+    pub autostart: bool,
+    pub theme: Theme,
+    pub dnd: Dnd,
+    pub suspend_after_min: u32,
+    pub hibernate_after_min: u32,
+    pub battery_saver: BatterySaver,
+    /// Optional cap on total WebView2 memory, in MB. `None` = off.
+    pub memory_cap_mb: Option<u32>,
+    pub global_hotkey: Option<String>,
+    pub badge_style: BadgeStyle,
+    pub flash_taskbar: bool,
+    pub onepassword: OnePassword,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            start_minimized: false,
+            close_to_tray: true,
+            autostart: false,
+            theme: Theme::System,
+            dnd: Dnd::default(),
+            suspend_after_min: 5,
+            hibernate_after_min: 60,
+            battery_saver: BatterySaver::Off,
+            memory_cap_mb: None,
+            global_hotkey: Some("Ctrl+Alt+Space".into()),
+            badge_style: BadgeStyle::Count,
+            flash_taskbar: true,
+            onepassword: OnePassword::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dnd {
+    pub enabled: bool,
+    pub schedule: Option<DndSchedule>,
+    pub hide_badges: bool,
+}
+
+/// Daily window in minutes after local midnight. `start > end` wraps past midnight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DndSchedule {
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatterySaver {
+    #[default]
+    Off,
+    On,
+    OnBattery,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BadgeStyle {
+    #[default]
+    Count,
+    Dot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OnePassword {
+    pub enabled: bool,
+    pub op_path: Option<PathBuf>,
+    pub account_id: Option<String>,
+    pub submit_after_fill: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Load and save
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("config I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("config is not valid JSON for this schema: {0}")]
+    Parse(#[from] serde_json::Error),
+    #[error("config schema version {found} is newer than this build supports ({supported})")]
+    FutureVersion { found: u32, supported: u32 },
+}
+
+/// Where a loaded config came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadSource {
+    /// `config.json` parsed fine.
+    Primary,
+    /// `config.json` was broken; `config.json.bak` was used.
+    Backup,
+    /// No config existed. A first run.
+    Fresh,
+    /// Both files were broken. The broken primary was renamed to this path
+    /// and an empty config was started. The UI must tell the user.
+    Recovered { broken_file: PathBuf },
+}
+
+#[derive(Debug)]
+pub struct Loaded {
+    pub config: Config,
+    pub source: LoadSource,
+}
+
+pub fn backup_path(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(".bak");
+    path.with_file_name(name)
+}
+
+/// Load the config, falling back to the backup, then to a fresh config (SPEC: "Write rules").
+pub fn load(path: &Path) -> Result<Loaded, ConfigError> {
+    if !path.exists() {
+        return Ok(Loaded {
+            config: Config::default(),
+            source: LoadSource::Fresh,
+        });
+    }
+    match read_and_migrate(path) {
+        Ok(config) => {
+            return Ok(Loaded {
+                config,
+                source: LoadSource::Primary,
+            });
+        }
+        // A newer schema is not corruption: refuse instead of overwriting the user's data.
+        Err(e @ ConfigError::FutureVersion { .. }) => return Err(e),
+        Err(_) => {}
+    }
+    let bak = backup_path(path);
+    if bak.exists() {
+        if let Ok(config) = read_and_migrate(&bak) {
+            return Ok(Loaded {
+                config,
+                source: LoadSource::Backup,
+            });
+        }
+    }
+    let broken_file = broken_path(path);
+    fs::rename(path, &broken_file)?;
+    Ok(Loaded {
+        config: Config::default(),
+        source: LoadSource::Recovered { broken_file },
+    })
+}
+
+fn broken_path(path: &Path) -> PathBuf {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    path.with_file_name(format!("config.broken-{secs}.json"))
+}
+
+fn read_and_migrate(path: &Path) -> Result<Config, ConfigError> {
+    let text = fs::read_to_string(path)?;
+    let value: Value = serde_json::from_str(&text)?;
+    migrate(value)
+}
+
+/// Bring any older schema up to [`SCHEMA_VERSION`].
+pub fn migrate(mut value: Value) -> Result<Config, ConfigError> {
+    let found = value
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(1);
+    if found > SCHEMA_VERSION {
+        return Err(ConfigError::FutureVersion {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    // Add `migrate_v1_to_v2` etc. here, each with a test, when the schema changes:
+    // if found < 2 { value = migrate_v1_to_v2(value)?; }
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("schema_version".into(), Value::from(SCHEMA_VERSION));
+    }
+    Ok(serde_json::from_value(value)?)
+}
+
+/// Save atomically: copy the current file to `.bak`, write a temp file, flush, rename over.
+/// Callers debounce saves by 500 ms.
+pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let json = serde_json::to_vec_pretty(config)?;
+    if path.exists() {
+        fs::copy(path, backup_path(path))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(&json)?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    fn sample() -> Config {
+        let mut config = Config::default();
+        let mut slack = ServiceConfig::new("slack", "Slack", "https://acme.slack.com");
+        slack
+            .permissions
+            .insert(PermissionKind::Microphone, Decision::Allow);
+        let mut ws = Workspace::new("Work");
+        ws.service_ids.push(slack.id);
+        config.services.push(slack);
+        config.workspaces.push(ws);
+        config
+    }
+
+    #[test]
+    fn round_trips_through_json() {
+        let config = sample();
+        let json = serde_json::to_string(&config).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(config, back);
+    }
+
+    #[test]
+    fn missing_fields_get_defaults() {
+        let config = migrate(serde_json::json!({ "services": [{ "name": "X" }] })).unwrap();
+        assert_eq!(config.schema_version, SCHEMA_VERSION);
+        assert_eq!(config.settings.suspend_after_min, 5);
+        let svc = &config.services[0];
+        assert!(svc.enabled && svc.autofill);
+        assert_eq!(svc.recipe_id, "custom");
+        assert_eq!(svc.zoom, 1.0);
+    }
+
+    #[test]
+    fn rejects_future_schema() {
+        let err = migrate(serde_json::json!({ "schema_version": 999 })).unwrap_err();
+        assert!(matches!(err, ConfigError::FutureVersion { found: 999, .. }));
+    }
+
+    #[test]
+    fn profile_names() {
+        let mut svc = ServiceConfig::new("gmail", "Gmail", "https://mail.google.com");
+        assert_eq!(svc.profile_name(), format!("svc-{}", svc.id));
+        svc.profile = ProfileRef::Shared("google work!".into());
+        assert_eq!(svc.profile_name(), "shared-google-work-");
+        svc.profile = ProfileRef::Shared("x".repeat(100));
+        assert_eq!(svc.profile_name().len(), 64);
+    }
+
+    #[test]
+    fn save_then_load_primary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let config = sample();
+        save(&path, &config).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.source, LoadSource::Primary);
+        assert_eq!(loaded.config, config);
+    }
+
+    #[test]
+    fn fresh_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let loaded = load(&dir.path().join("config.json")).unwrap();
+        assert_eq!(loaded.source, LoadSource::Fresh);
+    }
+
+    #[test]
+    fn corrupt_primary_falls_back_to_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let config = sample();
+        save(&path, &config).unwrap();
+        save(&path, &config).unwrap(); // second save creates .bak
+        fs::write(&path, "{ not json").unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.source, LoadSource::Backup);
+        assert_eq!(loaded.config, config);
+    }
+
+    #[test]
+    fn both_corrupt_recovers_and_keeps_broken_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, "garbage").unwrap();
+        fs::write(backup_path(&path), "also garbage").unwrap();
+        let loaded = load(&path).unwrap();
+        match loaded.source {
+            LoadSource::Recovered { broken_file } => {
+                assert!(broken_file.exists());
+                assert!(!path.exists());
+            }
+            other => panic!("expected Recovered, got {other:?}"),
+        }
+        assert_eq!(loaded.config, Config::default());
+    }
+}

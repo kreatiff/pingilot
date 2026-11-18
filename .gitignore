@@ -1,0 +1,24 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Tauri generated
+/src-tauri/gen/
+
+# Node
+node_modules/
+/ui/dist/
+
+# Local perf runs (commit only the milestone CSVs in docs/perf)
+/docs/perf/*.local.csv
+
+# Editors and OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
+.env.*

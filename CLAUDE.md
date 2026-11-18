@@ -1,0 +1,51 @@
+# Pingilot: working rules
+
+Pingilot is a fast, Windows-first workspace browser in Rust (Tauri 2 + WebView2).
+The full spec is `docs/SPEC.md`. Read it before changing anything.
+
+## Where things stand
+
+- Scaffold only. `pingilot-core` has real, tested logic (config, lifecycle,
+  badges, bridge validation, recipe manifest, scheduler policy, `WebviewHost` +
+  `FakeHost`). Everything else is stubbed with `TODO(Mx)` notes.
+- **Next task: M0, the platform spike.** Follow `docs/plans/M0.md`.
+
+## Rules
+
+- Work one milestone at a time, in order. Before starting a milestone, write
+  `docs/plans/Mx.md` (steps, files, risks) and keep it updated.
+- A milestone is done only when every acceptance box in the spec is ticked and
+  these all pass: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`, `pnpm --dir ui check`, `pnpm --dir ui test`.
+- WebView2/COM code only in `crates/pingilot-win`. All WebView2 calls on the UI thread.
+  Never create webviews in a synchronous Tauri command (WebView2 deadlocks).
+- Pure logic goes in `crates/pingilot-core` with unit tests. It must not depend
+  on Tauri or Win32, so CI can test it on Linux.
+- Library crates deny `clippy::unwrap_used` and `clippy::expect_used`. Typed errors
+  with `thiserror`; `anyhow` only in the app binary.
+- Every `unsafe` block lives in `pingilot-win` behind a safe wrapper with a `// SAFETY:` comment.
+- Service pages are untrusted. Never grant Tauri capabilities to remote URLs, and
+  scope capabilities by webview label (`sidebar`), never by window
+  (service webviews share the `main` window).
+- Never log notification text, titles, URL queries, cookies, or anything
+  from `op` (1Password CLI). Hold its secrets in `Zeroizing<String>` only.
+- Clean room: never copy code from Rambox or any GPL project. Ferdium recipes
+  (MIT) may be imported only through `cargo xtask import-ferdium`.
+- New dependencies beyond the spec's Tech stack table need a one-line reason in
+  the commit message.
+- If the spec is wrong or unclear, stop and propose a spec change; don't guess.
+  When code and spec disagree, update `docs/SPEC.md` in the same commit.
+- Conventional Commits. Small commits that each build and pass tests.
+
+## Commands (run from the repo root)
+
+```sh
+pnpm install                     # JS deps for ui/ and the Tauri CLI
+pnpm tauri dev                   # run the app (Windows)
+cargo test -p pingilot-core      # fast logic tests, any OS
+cargo clippy --workspace --all-targets -- -D warnings
+pnpm --dir ui check              # svelte-check
+cargo xtask help                 # repo automation
+```
+
+Dev setup and Windows prerequisites: `docs/dev-setup.md`.

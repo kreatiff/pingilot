@@ -1,0 +1,20 @@
+[package]
+name = "pingilot-win"
+description = "Windows glue for Pingilot: WebView2 profiles, events, suspend, toasts, overlay icon. All unsafe code lives here."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+pingilot-core.workspace = true
+
+# M0: add `webview2-com` and `windows` here, pinned to EXACTLY the versions
+# `tauri-runtime-wry` uses (run `cargo tree -i webview2-com` after the first
+# Windows build). Mismatched versions give incompatible COM types.
+# [target.'cfg(windows)'.dependencies]
+# webview2-com = "=x.y.z"
+# windows = { version = "=x.y.z", features = [...] }
+
+[lints]
+workspace = true

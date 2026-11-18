@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Pingilot test: notifications</title>
+  </head>
+  <body>
+    <h1>Notification test</h1>
+    <p>Used by M0 and M3. Click to fire a web notification.</p>
+    <button id="ask">Request permission</button>
+    <button id="fire">Fire notification</button>
+    <pre id="log"></pre>
+    <script>
+      const log = (m) => (document.getElementById('log').textContent += m + '\n');
+      document.getElementById('ask').onclick = async () => log('permission: ' + (await Notification.requestPermission()));
+      document.getElementById('fire').onclick = () => {
+        const n = new Notification('Pingilot test', { body: 'Hello from notify.html', tag: 't1' });
+        n.onshow = () => log('shown');
+        n.onclick = () => log('clicked');
+        n.onclose = () => log('closed');
+      };
+    </script>
+  </body>
+</html>

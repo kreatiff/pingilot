@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "sidebar",
+  "description": "The local sidebar UI only. Service webviews share the main window, so this capability is scoped by WEBVIEW label, never by window. Never add a `remote` section: service pages must not reach Tauri IPC (SPEC: Security).",
+  "webviews": ["sidebar"],
+  "permissions": ["core:default"]
+}

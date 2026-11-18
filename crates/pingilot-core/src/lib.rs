@@ -1,0 +1,17 @@
+//! Pure, platform-independent logic for Pingilot.
+//!
+//! Nothing in this crate touches Tauri, WebView2 or Win32, so everything here
+//! is unit-testable on any OS (CI runs it on Linux). See `docs/SPEC.md`.
+
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+
+pub mod badges;
+pub mod bridge;
+pub mod config;
+pub mod host;
+pub mod lifecycle;
+pub mod recipe;
+pub mod scheduler;
+
+/// Service ids are UUID v7 (time-ordered).
+pub type ServiceId = uuid::Uuid;

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Badge test</title>
+  </head>
+  <body>
+    <h1>Badge test</h1>
+    <p>Used by M2. Exercises the title fallback and the bridge's setBadge.</p>
+    <label>Count <input id="n" type="number" value="3" min="0" /></label>
+    <button id="title">Set title "(n) Badge test"</button>
+    <button id="dot">Set title "(•) Badge test"</button>
+    <button id="bridge">Call __pingilot.setBadge(n)</button>
+    <script>
+      const n = () => Number(document.getElementById('n').value) || 0;
+      document.getElementById('title').onclick = () => (document.title = `(${n()}) Badge test`);
+      document.getElementById('dot').onclick = () => (document.title = '(•) Badge test');
+      document.getElementById('bridge').onclick = () => window.__pingilot && window.__pingilot.setBadge(n(), 0);
+    </script>
+  </body>
+</html>
