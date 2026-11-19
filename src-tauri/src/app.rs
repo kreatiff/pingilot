@@ -35,7 +35,7 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         WebviewBuilder::new(SIDEBAR_WEBVIEW, WebviewUrl::App("index.html".into())).auto_resize();
     let sidebar = window.add_child(sidebar, LogicalPosition::new(0.0, 0.0), size)?;
 
-    #[cfg(windows)]
+    #[cfg(all(windows, debug_assertions))]
     spike_m0(&window, &sidebar, size.width as i32, size.height as i32)?;
     Ok(())
 }
@@ -54,7 +54,11 @@ pub fn focus_main(app: &AppHandle) {
 /// `docs/decisions/0001-profiles.md`. All Win32/COM types stay in
 /// `pingilot-win`; this only passes plain numbers and the sidebar's own
 /// controller across.
-#[cfg(windows)]
+///
+/// Debug-only: it navigates probe webviews to a hard-coded loopback test
+/// server (`cargo xtask serve-test-pages`) and real third-party origins,
+/// which must never run in a release build. Throwaway; see `CLAUDE.md`.
+#[cfg(all(windows, debug_assertions))]
 fn spike_m0(
     window: &tauri::window::Window,
     sidebar: &tauri::webview::Webview,
