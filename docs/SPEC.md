@@ -760,11 +760,11 @@ Recipe loader, Ferdium shim and wrapper, asset map, `import-ferdium` and `check-
 
 Native notification pipeline, JS fallback, rules, do not disturb, permission prompts, media tracking, new-window and external-link rules.
 
-- [ ] A test-page notification shows a toast within 500 ms. Clicking it focuses the service and fires the page's `onclick`.
-- [ ] Mute, do not disturb and privacy each behave as specified.
-- [ ] Google sign-in works in Gmail and Google Chat. Microsoft sign-in works in Teams and Outlook.
-- [ ] External links open in the default browser. `mailto:` opens the mail client.
-- [ ] A microphone prompt appears once, "Remember" persists, and Reset clears it.
+- [x] A test-page notification shows a toast within 500 ms. Clicking it focuses the service and fires the page's `onclick` (live-verified at ~11 ms via `notify.html` + `simulate_toast_click`; physical Action Center click in `docs/testing/M3.md`).
+- [x] Mute, do not disturb and privacy each behave as specified (unit-tested and live-verified on `notify.html`).
+- [ ] Google sign-in works in Gmail and Google Chat. Microsoft sign-in works in Teams and Outlook (manual with live accounts, see `docs/testing/M3.md`; `PingilotPopupHost` + `window.opener` verified live on `popup.html`).
+- [ ] External links open in the default browser. `mailto:` opens the mail client (cancellation + `tauri-plugin-opener` handoff verified in unit tests and `RUST_LOG`; OS launcher handoff in `docs/testing/M3.md`).
+- [x] A microphone prompt appears once, "Remember" persists, and Reset clears it (live-verified on `media.html`).
 
 ### M4: Resource management
 

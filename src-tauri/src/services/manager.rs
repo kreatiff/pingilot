@@ -286,6 +286,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                 };
                 state.push_permission_prompt(prompt.clone());
                 self.pending_prompts.push(prompt);
+                tracing::debug!(?id, request_id, ?kind, "permission: requested");
                 Vec::new()
             }
             HostEvent::NewWindowRequested { .. } => {
@@ -293,7 +294,8 @@ impl<H: WebviewHost> ServiceManager<H> {
                 Vec::new()
             }
             HostEvent::ExternalNavigationRequested { uri } => {
-                if is_allowed_external_url(&uri) {
+                if let Some(scheme) = allowed_external_scheme(&uri) {
+                    tracing::debug!(?id, scheme = %scheme, "nav: external open queued");
                     self.pending_external_urls.push(uri);
                 } else {
                     tracing::debug!(?id, "ServiceManager: blocked external navigation scheme");
@@ -336,6 +338,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                 spec,
                 report_shown,
             } => {
+                tracing::debug!(?id, toast_id, silent = spec.silent, "notify: toast queued");
                 if let Some(nid) = report_shown {
                     let _ = self.host.report_notification_shown(id, nid);
                 }
@@ -348,6 +351,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                 flash_taskbar,
                 report_closed,
             } => {
+                tracing::debug!(?id, flash_taskbar, "notify: suppressed");
                 if flash_taskbar {
                     self.pending_taskbar_flashes = self.pending_taskbar_flashes.saturating_add(1);
                 }
@@ -356,6 +360,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                 }
             }
             NotifyOutcome::Deduplicated { report_closed } => {
+                tracing::debug!(?id, "notify: deduplicated");
                 if let Some(nid) = report_closed {
                     let _ = self.host.report_notification_closed(id, nid);
                 }
@@ -562,12 +567,11 @@ impl<H: WebviewHost> ServiceManager<H> {
     }
 }
 
-fn is_allowed_external_url(raw: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(raw) else {
-        return false;
-    };
+fn allowed_external_scheme(raw: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw).ok()?;
     let scheme = parsed.scheme();
-    scheme == "http" || scheme == "https" || ALLOWED_APP_SCHEMES.contains(&scheme)
+    (scheme == "http" || scheme == "https" || ALLOWED_APP_SCHEMES.contains(&scheme))
+        .then(|| scheme.to_string())
 }
 
 fn resolve_startup_target(workspace: &Workspace, services: &[ServiceConfig]) -> Option<ServiceId> {

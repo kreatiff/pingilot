@@ -430,7 +430,16 @@ fn handle_connection(mut stream: TcpStream, root: &Path) {
 /// Resolves `request_path` to a file under `root`, rejecting anything that
 /// would escape it (no `..`, no absolute paths beyond `root`).
 fn serve_path(root: &Path, request_path: &str) -> Option<Vec<u8>> {
-    let relative = request_path.trim_start_matches('/');
+    let path_only = request_path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(request_path);
+    let clean = if path_only == "/" {
+        "/notify.html"
+    } else {
+        path_only
+    };
+    let relative = clean.trim_start_matches('/');
     if relative.is_empty() || relative.contains("..") {
         return None;
     }
@@ -505,5 +514,16 @@ mod tests {
 
         let dest = dir.path().join("out");
         assert!(import_ferdium_from(&upstream, &dest, &["bad".into()]).is_err());
+    }
+
+    #[test]
+    fn serve_path_strips_query_and_blocks_traversal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("popup.html"), "<h1>Popup</h1>").expect("write");
+        assert_eq!(
+            serve_path(dir.path(), "/popup.html?mode=child"),
+            Some(b"<h1>Popup</h1>".to_vec())
+        );
+        assert_eq!(serve_path(dir.path(), "/../secret.txt?x=1"), None);
     }
 }

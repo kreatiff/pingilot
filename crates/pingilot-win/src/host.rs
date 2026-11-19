@@ -790,6 +790,12 @@ fn make_permission_handler(
                         (Ok(a), Some(b)) if a == b
                     );
                     let allow = same_origin && ctx.perm_state.borrow().notifications_enabled;
+                    tracing::debug!(
+                        id = ?ctx.id,
+                        same_origin,
+                        allow,
+                        "WebviewHost: resolved Notifications permission"
+                    );
                     args.SetState(if allow {
                         COREWEBVIEW2_PERMISSION_STATE_ALLOW
                     } else {

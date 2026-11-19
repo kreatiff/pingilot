@@ -6,13 +6,34 @@
   </head>
   <body>
     <h1>Popup &amp; Navigation test</h1>
-    <p>Used by M3. Exercises auth popups, external links, and app schemes.</p>
+    <p>Used by M3. Exercises auth popups, in-app popups, external links, and app schemes.</p>
     <button id="auth" onclick="window.open('https://accounts.google.com/o/oauth2/auth', '_blank')">
       Open Google Auth Popup
+    </button>
+    <button
+      id="inapp"
+      onclick="window.open('/popup.html?mode=child', 'popupChild', 'width=520,height=420')"
+    >
+      Open In-App Popup
     </button>
     <button id="ext" onclick="window.open('https://example.org/docs', '_blank')">
       Open External Link
     </button>
     <a id="mailto" href="mailto:test@example.com">Mailto link</a>
+    <pre id="status"></pre>
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('mode') === 'child') {
+        const hasOpener = Boolean(window.opener && !window.opener.closed);
+        document.getElementById('status').textContent = 'child opener=' + hasOpener;
+        if (hasOpener) {
+          try {
+            window.opener.document.title = '(2) Popup Opener OK';
+          } catch (e) {
+            document.getElementById('status').textContent += ' err=' + e.message;
+          }
+        }
+      }
+    </script>
   </body>
 </html>
