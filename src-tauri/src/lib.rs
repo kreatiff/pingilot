@@ -46,6 +46,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ui_api::app_info,
             ui_api::ui_ready,
+            ui_api::rank_services,
             ui_api::list_services,
             ui_api::list_recipes,
             ui_api::add_service,

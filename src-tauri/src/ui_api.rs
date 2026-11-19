@@ -26,6 +26,28 @@ pub struct AppInfo {
     version: &'static str,
 }
 
+/// A service as the quick switcher sees it.
+#[derive(Debug, Deserialize)]
+pub struct SwitcherCandidate {
+    id: ServiceId,
+    name: String,
+    unread: u32,
+}
+
+/// Quick switcher ranking (`pingilot_core::switcher::rank`): ids best match first.
+#[tauri::command]
+pub fn rank_services(query: String, candidates: Vec<SwitcherCandidate>) -> Vec<ServiceId> {
+    let candidates: Vec<pingilot_core::switcher::Candidate> = candidates
+        .into_iter()
+        .map(|c| pingilot_core::switcher::Candidate {
+            id: c.id,
+            name: c.name,
+            unread: c.unread,
+        })
+        .collect();
+    pingilot_core::switcher::rank(&query, &candidates)
+}
+
 /// The sidebar finished its first render (cold-start span ends here).
 #[tauri::command]
 pub fn ui_ready() {

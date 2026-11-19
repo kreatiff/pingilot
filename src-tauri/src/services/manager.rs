@@ -894,6 +894,10 @@ pub mod runtime {
         flush_side_effects(app_handle);
         match outcome {
             Some(UiShortcut::QuickSwitcher) => {
+                // The key came from a service page, so the sidebar needs focus for its search box.
+                if let Some(sidebar) = app_handle.get_webview(crate::app::SIDEBAR_WEBVIEW) {
+                    let _ = sidebar.set_focus();
+                }
                 let _ = app_handle.emit("shortcut", "quick-switcher");
             }
             Some(UiShortcut::OpenSettings) => {

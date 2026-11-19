@@ -32,6 +32,7 @@
     openRecipesFolder,
     getLicenses,
     uiReady,
+    rankServices,
     getHotkeyStatus,
     type AppSettings,
     type DiagnosticsRow,
@@ -102,6 +103,62 @@
   let suppressClick = false;
   let modalOpenSent = false;
 
+  // Quick switcher (Ctrl+Shift+K)
+  let showSwitcher = $state(false);
+  let switcherQuery = $state('');
+  let switcherIds = $state<string[]>([]);
+  let switcherIndex = $state(0);
+  const switcherRows = $derived(
+    switcherIds
+      .map((id) => services.find((s) => s.id === id))
+      .filter((s): s is ServiceSummary => s !== undefined),
+  );
+
+  async function updateSwitcher() {
+    const candidates = services
+      .filter((s) => s.enabled)
+      .map((s) => ({ id: s.id, name: s.name, unread: s.directCount + s.indirectCount }));
+    try {
+      switcherIds = await rankServices(switcherQuery, candidates);
+    } catch {
+      switcherIds = [];
+    }
+    switcherIndex = 0;
+  }
+
+  async function toggleSwitcher(open: boolean) {
+    showSwitcher = open;
+    if (open) {
+      showAddForm = false;
+      settingsService = null;
+      showDiagnostics = false;
+      showSettings = false;
+      removeTarget = null;
+      switcherQuery = '';
+      await updateSwitcher();
+    }
+    await syncModalState();
+  }
+
+  async function pickSwitcher(id: string) {
+    await toggleSwitcher(false);
+    await activateService(id);
+    await refresh();
+  }
+
+  function onSwitcherKeydown(event: KeyboardEvent) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const n = switcherRows.length;
+      if (n === 0) return;
+      switcherIndex = (switcherIndex + (event.key === 'ArrowDown' ? 1 : n - 1)) % n;
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const row = switcherRows[switcherIndex];
+      if (row) void pickSwitcher(row.id);
+    }
+  }
+
   const filteredRecipes = $derived(
     recipes.filter((r) => {
       const q = recipeSearch.trim().toLowerCase();
@@ -124,6 +181,7 @@
       permissionPrompts.length > 0 ||
       unresponsiveService !== null ||
       removeTarget !== null ||
+      showSwitcher ||
       showSettings ||
       showDiagnostics;
     if (want !== modalOpenSent) {
@@ -155,7 +213,9 @@
 
     unlisten = await onServiceEvents(refresh);
     unlistenShortcut = await onShortcut(async (kind) => {
-      if (kind === 'settings') {
+      if (kind === 'quick-switcher') {
+        await toggleSwitcher(!showSwitcher);
+      } else if (kind === 'settings') {
         await toggleSettings(true);
       } else if (kind === 'activated') {
         // Rust already switched service and showed it; drop any open dialog.
@@ -167,7 +227,6 @@
         modalOpenSent = false;
         await refresh();
       }
-      // 'quick-switcher' is handled once the switcher UI exists (M5-3).
     });
     unlistenMenu = await onServiceMenuEvents(
       (id) => void openServiceSettings(id),
@@ -213,6 +272,7 @@
   function onWindowKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.defaultPrevented || currentPrompt) return;
     if (removeTarget) void cancelRemove();
+    else if (showSwitcher) void toggleSwitcher(false);
     else if (showSettings) void toggleSettings(false);
     else if (settingsService) void closeServiceSettings();
     else if (showDiagnostics) void toggleDiagnostics(false);
@@ -932,6 +992,45 @@
       </div>
       {#if modalError}
         <p class="error">{modalError}</p>
+      {/if}
+    </div>
+  {:else if showSwitcher}
+    <div class="add-dialog switcher" role="dialog" aria-label="Switch service" data-testid="switcher">
+      <!-- svelte-ignore a11y_autofocus -->
+      <input
+        type="text"
+        class="switcher-input"
+        placeholder="Switch to..."
+        aria-label="Switch to service"
+        data-testid="switcher-input"
+        autofocus
+        autocomplete="off"
+        bind:value={switcherQuery}
+        oninput={updateSwitcher}
+        onkeydown={onSwitcherKeydown}
+      />
+      {#if switcherRows.length === 0}
+        <p class="meta">No matching service.</p>
+      {:else}
+        <ul class="switcher-list" role="listbox" aria-label="Services">
+          {#each switcherRows as row, i (row.id)}
+            <li role="option" aria-selected={i === switcherIndex}>
+              <button
+                type="button"
+                class="switcher-row"
+                class:selected={i === switcherIndex}
+                data-testid="switcher-row"
+                onmousemove={() => (switcherIndex = i)}
+                onclick={() => pickSwitcher(row.id)}
+              >
+                <span class="switcher-name">{row.name}</span>
+                {#if row.directCount + row.indirectCount > 0}
+                  <span class="switcher-unread">{row.unreadLabel}</span>
+                {/if}
+              </button>
+            </li>
+          {/each}
+        </ul>
       {/if}
     </div>
   {:else if showSettings && settings}
@@ -2013,6 +2112,48 @@
   .recipe-name img {
     width: 18px;
     height: 18px;
+  }
+  .switcher {
+    gap: 10px;
+  }
+  .switcher-input {
+    font: inherit;
+    font-size: 15px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--bg);
+    color: var(--text);
+  }
+  .switcher-input:focus {
+    outline: none;
+    box-shadow: var(--ring);
+  }
+  .switcher-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 320px;
+    overflow: auto;
+  }
+  .add-dialog button.switcher-row {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    text-align: left;
+    padding: 8px 10px;
+    border: none;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--text);
+  }
+  .add-dialog button.switcher-row.selected {
+    background: var(--accent-soft);
+  }
+  .switcher-unread {
+    font-size: 12px;
+    color: var(--muted);
   }
   .licenses {
     margin: 10px 0 0;
