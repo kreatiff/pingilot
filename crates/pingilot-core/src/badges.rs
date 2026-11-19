@@ -86,7 +86,7 @@ pub fn total<'a>(items: impl IntoIterator<Item = (Unread, &'a BadgePrefs)>) -> U
 }
 
 /// What the taskbar overlay shows (SPEC "Badge display").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Overlay {
     None,
     /// 1 to 99.

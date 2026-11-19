@@ -31,15 +31,17 @@ use pingilot_core::host::{HostError, HostEvent, HostEventSink, Rect, WebviewHost
 use tracing::warn;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DEFAULT, ICoreWebView2,
-    ICoreWebView2Controller, ICoreWebView2Environment10, ICoreWebView2PermissionRequestedEventArgs,
-    ICoreWebView2Settings2,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2, ICoreWebView2Controller,
+    ICoreWebView2Environment10, ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Settings2,
+    ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2WebResourceRequestedEventArgs,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CreateCoreWebView2ControllerCompletedHandler, ExecuteScriptCompletedHandler,
-    NavigationCompletedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    TrySuspendCompletedHandler,
+    CreateCoreWebView2ControllerCompletedHandler, DocumentTitleChangedEventHandler,
+    ExecuteScriptCompletedHandler, NavigationCompletedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, TrySuspendCompletedHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -49,7 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
     ShowWindow, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_VISIBLE,
 };
-use windows::core::{HSTRING, Interface};
+use windows::core::{HSTRING, Interface, PCWSTR};
 
 const WINDOW_CLASS: windows::core::PCWSTR = windows::core::w!("PingilotServiceHost");
 
@@ -455,7 +457,20 @@ fn setup_new_controller(
 
         if let Some(user_agent) = user_agent {
             let settings2: ICoreWebView2Settings2 = webview.Settings()?.cast()?;
+            let mut default_ua_raw = windows::core::PWSTR::null();
+            settings2.UserAgent(&mut default_ua_raw)?;
+            let default_ua = take_pwstr(default_ua_raw);
             settings2.SetUserAgent(&HSTRING::from(user_agent.as_str()))?;
+
+            // SPEC "User agent": restore the default Edge UA for Google sign-in
+            // so accounts.google.com does not reject custom service UAs.
+            webview.AddWebResourceRequestedFilter(
+                windows::core::w!("https://accounts.google.com/*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            )?;
+            let ua_handler = make_ua_handler(default_ua);
+            let mut ua_token = 0i64;
+            webview.add_WebResourceRequested(&ua_handler, &mut ua_token)?;
         }
 
         let mut token = 0i64;
@@ -475,6 +490,12 @@ fn setup_new_controller(
         }));
         webview.add_ProcessFailed(&fail_handler, &mut token)?;
 
+        let msg_handler = make_msg_handler(id, on_event.clone());
+        webview.add_WebMessageReceived(&msg_handler, &mut token)?;
+
+        let title_handler = make_title_handler(id, on_event.clone());
+        webview.add_DocumentTitleChanged(&title_handler, &mut token)?;
+
         add_scripts_then_navigate(webview, init_scripts, HSTRING::from(url.as_str()));
     }
     if state.memory_low {
@@ -486,6 +507,81 @@ fn setup_new_controller(
         "WebviewHost: controller ready"
     );
     Ok(())
+}
+
+fn make_ua_handler(
+    default_ua: String,
+) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2WebResourceRequestedEventHandler {
+    let default_ua_hstring = HSTRING::from(default_ua.as_str());
+    WebResourceRequestedEventHandler::create(Box::new(
+        move |_sender, args: Option<ICoreWebView2WebResourceRequestedEventArgs>| {
+            if let Some(args) = args {
+                // SAFETY: `args` and its request/headers are live COM objects
+                // for the duration of this WebResourceRequested callback.
+                unsafe {
+                    if let Ok(req) = args.Request()
+                        && let Ok(headers) = req.Headers()
+                    {
+                        let _ = headers.SetHeader(
+                            windows::core::w!("User-Agent"),
+                            PCWSTR(default_ua_hstring.as_ptr()),
+                        );
+                    }
+                }
+            }
+            Ok(())
+        },
+    ))
+}
+
+fn make_msg_handler(
+    id: ServiceId,
+    on_event: HostEventSink,
+) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2WebMessageReceivedEventHandler {
+    WebMessageReceivedEventHandler::create(Box::new(
+        move |sender, args: Option<ICoreWebView2WebMessageReceivedEventArgs>| {
+            if let (Some(sender), Some(args)) = (sender, args) {
+                // SAFETY: `sender` and `args` are live COM objects on the UI thread;
+                // `take_pwstr` frees WebView2's CoTaskMem-allocated strings.
+                unsafe {
+                    let mut main_raw = windows::core::PWSTR::null();
+                    let mut msg_src_raw = windows::core::PWSTR::null();
+                    if sender.Source(&mut main_raw).is_ok() && args.Source(&mut msg_src_raw).is_ok()
+                    {
+                        let main_src = take_pwstr(main_raw);
+                        let msg_src = take_pwstr(msg_src_raw);
+                        if main_src == msg_src {
+                            let mut raw = windows::core::PWSTR::null();
+                            if args.TryGetWebMessageAsString(&mut raw).is_ok() {
+                                let message = take_pwstr(raw);
+                                on_event(id, HostEvent::WebMessageReceived { message });
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
+    ))
+}
+
+fn make_title_handler(
+    id: ServiceId,
+    on_event: HostEventSink,
+) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DocumentTitleChangedEventHandler {
+    DocumentTitleChangedEventHandler::create(Box::new(move |sender, _args| {
+        if let Some(webview) = sender {
+            // SAFETY: `webview` is the live `ICoreWebView2` raising the event.
+            unsafe {
+                let mut raw = windows::core::PWSTR::null();
+                if webview.DocumentTitle(&mut raw).is_ok() {
+                    let title = take_pwstr(raw);
+                    on_event(id, HostEvent::DocumentTitleChanged { title });
+                }
+            }
+        }
+        Ok(())
+    }))
 }
 
 /// Adds `scripts` to the main frame in order, then navigates — matching the

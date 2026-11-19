@@ -14,7 +14,9 @@ vi.mock('@tauri-apps/api/event', () => ({
 import {
   activateService,
   addCustomService,
+  addService,
   appInfo,
+  listRecipes,
   listServices,
   onServiceEvents,
   setModalOpen,
@@ -31,17 +33,62 @@ describe('ui api wrappers', () => {
     expect(await appInfo()).toBeNull();
   });
 
-  it('listServices returns summaries on success and [] on failure', async () => {
-    const sample = [{ id: '1', name: 'Mail', state: 'active', active: true }];
+  it('listServices and listRecipes return summaries on success and [] on failure', async () => {
+    const sample = [
+      {
+        id: '1',
+        recipeId: 'slack',
+        name: 'Mail',
+        state: 'active',
+        active: true,
+        iconSvg: '<svg/>',
+        unreadLabel: '3',
+        directCount: 3,
+        indirectCount: 0,
+      },
+    ];
     invokeMock.mockResolvedValueOnce(sample);
     expect(await listServices()).toEqual(sample);
     expect(invokeMock).toHaveBeenCalledWith('list_services');
 
     invokeMock.mockRejectedValueOnce(new Error('offline'));
     expect(await listServices()).toEqual([]);
+
+    const recipes = [
+      {
+        id: 'slack',
+        name: 'Slack',
+        iconSvg: '<svg/>',
+        serviceUrl: 'https://{teamId}.slack.com',
+        hasTeamId: true,
+        urlInputPrefix: 'https://',
+        urlInputSuffix: '.slack.com',
+        hasCustomUrl: false,
+      },
+    ];
+    invokeMock.mockResolvedValueOnce(recipes);
+    expect(await listRecipes()).toEqual(recipes);
+    expect(invokeMock).toHaveBeenCalledWith('list_recipes');
   });
 
-  it('addCustomService, activateService, and setModalOpen invoke expected commands', async () => {
+  it('addService, addCustomService, activateService, and setModalOpen invoke expected commands', async () => {
+    invokeMock.mockResolvedValueOnce('svc-slack');
+    expect(
+      await addService({
+        recipeId: 'slack',
+        name: 'Acme Slack',
+        teamId: 'acme',
+        notificationsEnabled: false,
+      }),
+    ).toBe('svc-slack');
+    expect(invokeMock).toHaveBeenCalledWith('add_service', {
+      recipeId: 'slack',
+      name: 'Acme Slack',
+      teamId: 'acme',
+      customUrl: null,
+      notificationsEnabled: false,
+    });
+
     invokeMock.mockResolvedValueOnce('svc-1');
     expect(await addCustomService('Mail', 'https://mail.example')).toBe('svc-1');
     expect(invokeMock).toHaveBeenCalledWith('add_custom_service', {
@@ -61,14 +108,16 @@ describe('ui api wrappers', () => {
     await expect(setModalOpen(false)).resolves.toBeUndefined();
   });
 
-  it('onServiceEvents subscribes to all three service events and detaches all on unlisten', async () => {
+  it('onServiceEvents subscribes to all four service events and detaches all on unlisten', async () => {
     const u1 = vi.fn();
     const u2 = vi.fn();
     const u3 = vi.fn();
+    const u4 = vi.fn();
     listenMock
       .mockResolvedValueOnce(u1)
       .mockResolvedValueOnce(u2)
-      .mockResolvedValueOnce(u3);
+      .mockResolvedValueOnce(u3)
+      .mockResolvedValueOnce(u4);
 
     const onChange = vi.fn();
     const unlisten = await onServiceEvents(onChange);
@@ -76,10 +125,12 @@ describe('ui api wrappers', () => {
     expect(listenMock).toHaveBeenNthCalledWith(1, 'service-added', onChange);
     expect(listenMock).toHaveBeenNthCalledWith(2, 'service-activated', onChange);
     expect(listenMock).toHaveBeenNthCalledWith(3, 'service-state-changed', onChange);
+    expect(listenMock).toHaveBeenNthCalledWith(4, 'service-updated', onChange);
 
     unlisten();
     expect(u1).toHaveBeenCalledOnce();
     expect(u2).toHaveBeenCalledOnce();
     expect(u3).toHaveBeenCalledOnce();
+    expect(u4).toHaveBeenCalledOnce();
   });
 });

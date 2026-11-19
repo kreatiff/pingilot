@@ -20,8 +20,9 @@
 use pingilot_core::ServiceId;
 use pingilot_core::config::{ServiceConfig, Workspace};
 use pingilot_core::host::{HostEvent, HostEventSink, Rect, WebviewHost, WebviewSpec};
-use pingilot_core::lifecycle::{self, Effect};
+use pingilot_core::lifecycle::{self, Effect, Lifecycle};
 
+use crate::bridge::{BridgeEffect, BridgeTracker};
 use crate::state::AppState;
 
 pub struct ServiceManager<H: WebviewHost> {
@@ -29,6 +30,7 @@ pub struct ServiceManager<H: WebviewHost> {
     active: Option<ServiceId>,
     bounds: Rect,
     modal_open: bool,
+    bridge: BridgeTracker,
 }
 
 impl<H: WebviewHost> ServiceManager<H> {
@@ -38,6 +40,7 @@ impl<H: WebviewHost> ServiceManager<H> {
             active: None,
             bounds,
             modal_open: false,
+            bridge: BridgeTracker::default(),
         }
     }
 
@@ -101,17 +104,80 @@ impl<H: WebviewHost> ServiceManager<H> {
         }
     }
 
-    /// A real `WebviewHost` pushed this back (`NavigationCompleted`,
-    /// `ProcessFailed`) — neither ever produces a `CreateWebview` effect
-    /// (see `lifecycle::transition`), so no event sink is needed here.
-    pub fn handle_host_event(&mut self, state: &AppState, id: ServiceId, event: HostEvent) {
-        let lifecycle_event = match event {
-            HostEvent::NavigationCompleted => lifecycle::Event::NavigationCompleted {
-                selected: self.active == Some(id),
-            },
-            HostEvent::ProcessFailed => lifecycle::Event::ProcessFailed,
+    /// SPEC "Startup": return remaining enabled services with notifications
+    /// turned on so `runtime::startup` can preload them staggered every 500 ms.
+    pub fn preload_targets(&self, state: &AppState) -> Vec<ServiceId> {
+        let cfg = state.read_config();
+        let Some(ws) = cfg.workspaces.first() else {
+            return Vec::new();
         };
-        self.drive(state, id, lifecycle_event, no_sink());
+        ws.service_ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.active != Some(*id)
+                    && state.lifecycle(*id) == Lifecycle::Unloaded
+                    && cfg
+                        .services
+                        .iter()
+                        .any(|s| s.id == *id && s.enabled && s.notifications.enabled)
+            })
+            .collect()
+    }
+
+    /// Preload a background notifications-on service (`Unloaded` -> `Loading` -> `Background`).
+    pub fn preload(&mut self, state: &AppState, id: ServiceId, on_event: HostEventSink) {
+        if state.lifecycle(id) == Lifecycle::Unloaded {
+            self.drive(state, id, lifecycle::Event::Preload, on_event);
+        }
+    }
+
+    pub fn flush_pending_badge(&mut self, state: &AppState, id: ServiceId) -> bool {
+        let now_ms = self.bridge.now_ms();
+        self.bridge.flush_pending(state, id, now_ms)
+    }
+
+    /// A real `WebviewHost` pushed this back (`NavigationCompleted`,
+    /// `ProcessFailed`, `WebMessageReceived`, `DocumentTitleChanged`).
+    pub fn handle_host_event(
+        &mut self,
+        state: &AppState,
+        id: ServiceId,
+        event: HostEvent,
+    ) -> Vec<BridgeEffect> {
+        match event {
+            HostEvent::NavigationCompleted => {
+                state.mark_navigated(id, std::time::Instant::now());
+                let ev = lifecycle::Event::NavigationCompleted {
+                    selected: self.active == Some(id),
+                };
+                self.drive(state, id, ev, no_sink());
+                Vec::new()
+            }
+            HostEvent::ProcessFailed => {
+                self.bridge.reset(id);
+                self.drive(state, id, lifecycle::Event::ProcessFailed, no_sink());
+                Vec::new()
+            }
+            HostEvent::WebMessageReceived { message } => {
+                let effects = self.bridge.handle_raw(state, id, &message);
+                for fx in &effects {
+                    if let BridgeEffect::ExecuteScript(code) = fx
+                        && let Err(err) = self.host.execute_script(id, code)
+                    {
+                        tracing::warn!(?err, "ServiceManager: execute_script failed");
+                    }
+                }
+                effects
+            }
+            HostEvent::DocumentTitleChanged { title } => {
+                if state.on_title_changed(id, title, std::time::Instant::now()) {
+                    vec![BridgeEffect::BadgesChanged]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
     }
 
     /// Resize, DPI change, or rail width change: recompute the active
@@ -182,12 +248,12 @@ impl<H: WebviewHost> ServiceManager<H> {
     fn spec_for(&self, state: &AppState, id: ServiceId, visible: bool) -> Option<WebviewSpec> {
         let config = state.read_config();
         let service = config.services.iter().find(|s| s.id == id)?;
+        let recipe = state.recipes().get(&service.recipe_id);
         Some(WebviewSpec {
             url: service.url.clone(),
             profile_name: service.profile_name(),
-            user_agent: service.user_agent.clone(),
-            // M2: the bridge + recipe injection goes here.
-            init_scripts: Vec::new(),
+            user_agent: crate::recipes::effective_user_agent(recipe, service),
+            init_scripts: crate::recipes::assemble_init_scripts(recipe, service),
             zoom: service.zoom,
             visible,
             bounds: self.bounds,
@@ -247,9 +313,44 @@ pub mod runtime {
 
     fn event_sink(app_handle: AppHandle) -> HostEventSink {
         Rc::new(move |id: ServiceId, event: HostEvent| {
+            let is_lifecycle_event = matches!(
+                event,
+                HostEvent::NavigationCompleted | HostEvent::ProcessFailed
+            );
             let state = app_handle.state::<AppState>();
-            with_manager(|manager| manager.handle_host_event(&state, id, event));
-            let _ = app_handle.emit("service-state-changed", id);
+            let effects = with_manager(|manager| manager.handle_host_event(&state, id, event))
+                .unwrap_or_default();
+            if is_lifecycle_event {
+                let _ = app_handle.emit("service-state-changed", id);
+            }
+            let mut sync_badges = false;
+            for fx in effects {
+                match fx {
+                    crate::bridge::BridgeEffect::BadgesChanged
+                    | crate::bridge::BridgeEffect::TitleChanged => {
+                        sync_badges = true;
+                    }
+                    crate::bridge::BridgeEffect::ScheduleBadgeFlush { delay } => {
+                        let app_for_flush = app_handle.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(delay);
+                            let app_on_ui = app_for_flush.clone();
+                            let _ = app_for_flush.run_on_main_thread(move || {
+                                let state = app_on_ui.state::<AppState>();
+                                let flushed = with_manager(|m| m.flush_pending_badge(&state, id))
+                                    .unwrap_or(false);
+                                if flushed {
+                                    crate::badges::sync_shell_badges(&app_on_ui);
+                                }
+                            });
+                        });
+                    }
+                    crate::bridge::BridgeEffect::ExecuteScript(_) => {}
+                }
+            }
+            if sync_badges {
+                crate::badges::sync_shell_badges(&app_handle);
+            }
         })
     }
 
@@ -257,12 +358,35 @@ pub mod runtime {
         let state = app_handle.state::<AppState>();
         let sink = event_sink(app_handle.clone());
         with_manager(|manager| manager.startup(&state, sink));
+        let targets = with_manager(|manager| manager.preload_targets(&state)).unwrap_or_default();
+        crate::badges::sync_shell_badges(app_handle);
+        if !targets.is_empty() {
+            let app_bg = app_handle.clone();
+            std::thread::spawn(move || {
+                for target_id in targets {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let app_ui = app_bg.clone();
+                    if app_bg
+                        .run_on_main_thread(move || {
+                            let state = app_ui.state::<AppState>();
+                            let sink = event_sink(app_ui.clone());
+                            with_manager(|manager| manager.preload(&state, target_id, sink));
+                            let _ = app_ui.emit("service-state-changed", target_id);
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
     }
 
     pub fn activate(app_handle: &AppHandle, id: ServiceId) {
         let state = app_handle.state::<AppState>();
         let sink = event_sink(app_handle.clone());
         with_manager(|manager| manager.activate(&state, id, sink));
+        crate::badges::sync_shell_badges(app_handle);
     }
 
     pub fn relayout(bounds: Rect) {
@@ -466,6 +590,7 @@ mod tests {
                 assert_eq!(spec.url, a.url);
                 assert_eq!(spec.profile_name, a.profile_name());
                 assert!(spec.visible);
+                assert!(!spec.init_scripts.is_empty());
             }
             other => panic!("expected Create, got {other:?}"),
         }
@@ -590,5 +715,83 @@ mod tests {
                 assert_eq!(reloaded.lifecycle(*id), Lifecycle::Unloaded);
             }
         }
+    }
+
+    #[test]
+    fn document_title_and_web_message_update_badges() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let a = service(true);
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = vec![a.id];
+            cfg.workspaces.push(ws);
+            cfg.services.push(a.clone());
+            pingilot_core::config::save(&path, &cfg).expect("save");
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+        manager.activate(&state, a.id, no_sink());
+        manager.handle_host_event(&state, a.id, HostEvent::NavigationCompleted);
+
+        let fx = manager.handle_host_event(
+            &state,
+            a.id,
+            HostEvent::DocumentTitleChanged {
+                title: "(3) Inbox".into(),
+            },
+        );
+        assert_eq!(fx, vec![BridgeEffect::BadgesChanged]);
+        assert_eq!(state.runtime(a.id).unread.direct, 3);
+
+        let fx = manager.handle_host_event(
+            &state,
+            a.id,
+            HostEvent::WebMessageReceived {
+                message: r#"{"ch":"pingilot","v":1,"type":"badge","direct":7,"indirect":1}"#.into(),
+            },
+        );
+        assert_eq!(fx, vec![BridgeEffect::BadgesChanged]);
+        assert_eq!(
+            state.runtime(a.id).unread,
+            pingilot_core::badges::Unread {
+                direct: 7,
+                indirect: 1
+            }
+        );
+    }
+
+    #[test]
+    fn preload_notifications_on_services_lands_in_background() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let a = service(true);
+        let mut b = service(true);
+        b.notifications.enabled = true;
+        let mut c = service(true);
+        c.notifications.enabled = false;
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = vec![a.id, b.id, c.id];
+            cfg.workspaces.push(ws);
+            cfg.services.push(a.clone());
+            cfg.services.push(b.clone());
+            cfg.services.push(c.clone());
+            pingilot_core::config::save(&path, &cfg).expect("save");
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+        manager.startup(&state, no_sink());
+        manager.handle_host_event(&state, a.id, HostEvent::NavigationCompleted);
+
+        let targets = manager.preload_targets(&state);
+        assert_eq!(targets, vec![b.id]);
+
+        manager.preload(&state, b.id, no_sink());
+        assert_eq!(state.lifecycle(b.id), Lifecycle::Loading);
+        manager.handle_host_event(&state, b.id, HostEvent::NavigationCompleted);
+        assert_eq!(state.lifecycle(b.id), Lifecycle::Background);
     }
 }

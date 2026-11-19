@@ -31,9 +31,33 @@ export type ServiceLifecycle =
 
 export interface ServiceSummary {
   id: string;
+  recipeId: string;
   name: string;
   state: ServiceLifecycle;
   active: boolean;
+  iconSvg: string | null;
+  unreadLabel: string;
+  directCount: number;
+  indirectCount: number;
+}
+
+export interface RecipeSummary {
+  id: string;
+  name: string;
+  iconSvg: string;
+  serviceUrl: string;
+  hasTeamId: boolean;
+  urlInputPrefix: string | null;
+  urlInputSuffix: string | null;
+  hasCustomUrl: boolean;
+}
+
+export interface AddServiceInput {
+  recipeId: string;
+  name: string;
+  teamId?: string | null;
+  customUrl?: string | null;
+  notificationsEnabled?: boolean;
 }
 
 export async function listServices(): Promise<ServiceSummary[]> {
@@ -42,6 +66,24 @@ export async function listServices(): Promise<ServiceSummary[]> {
   } catch {
     return [];
   }
+}
+
+export async function listRecipes(): Promise<RecipeSummary[]> {
+  try {
+    return await invoke<RecipeSummary[]>('list_recipes');
+  } catch {
+    return [];
+  }
+}
+
+export async function addService(input: AddServiceInput): Promise<string> {
+  return invoke<string>('add_service', {
+    recipeId: input.recipeId,
+    name: input.name,
+    teamId: input.teamId ?? null,
+    customUrl: input.customUrl ?? null,
+    notificationsEnabled: input.notificationsEnabled ?? true,
+  });
 }
 
 export async function addCustomService(name: string, url: string): Promise<string> {
@@ -60,13 +102,14 @@ export async function setModalOpen(open: boolean): Promise<void> {
   }
 }
 
-/** Resolves once all three listeners are attached; call the returned
- * function to detach them (e.g. on component destroy). */
+/** Resolves once all listeners are attached; call the returned function to
+ * detach them (e.g. on component destroy). */
 export async function onServiceEvents(onChange: () => void): Promise<UnlistenFn> {
   const unlisten = await Promise.all([
     listen('service-added', onChange),
     listen('service-activated', onChange),
     listen('service-state-changed', onChange),
+    listen('service-updated', onChange),
   ]);
   return () => unlisten.forEach((fn) => fn());
 }

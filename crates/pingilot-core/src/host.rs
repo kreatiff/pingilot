@@ -10,10 +10,12 @@ use crate::ServiceId;
 /// Pushed from the host back to whoever created a webview: things WebView2
 /// itself decides (a navigation finished, a renderer died), not something
 /// the manager asked for. Delivered on the UI thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostEvent {
     NavigationCompleted,
     ProcessFailed,
+    WebMessageReceived { message: String },
+    DocumentTitleChanged { title: String },
 }
 
 /// `create`'s event callback. `Rc`, not `Arc`, and deliberately not `Send`:

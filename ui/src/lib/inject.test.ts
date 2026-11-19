@@ -1,0 +1,205 @@
+import { describe, expect, it, vi } from 'vitest';
+import bridgeJs from '../../../src-tauri/inject/bridge.js?raw';
+import ferdiumShimJs from '../../../src-tauri/inject/ferdium-shim.js?raw';
+import recipeWrapperJs from '../../../src-tauri/inject/recipe-wrapper.js?raw';
+import whatsappWebviewJs from '../../../recipes/whatsapp/webview.js?raw';
+import slackWebviewJs from '../../../recipes/slack/webview.js?raw';
+import gmailWebviewJs from '../../../recipes/gmail/webview.js?raw';
+
+interface MockEnv {
+  window: Record<string, unknown>;
+  document: Record<string, unknown>;
+  posted: Array<Record<string, unknown>>;
+}
+
+function createMockEnv(assets: Record<string, string> = {}): MockEnv {
+  const posted: Array<Record<string, unknown>> = [];
+  const doc: Record<string, unknown> = {
+    adoptedStyleSheets: [] as Array<{ cssText: string }>,
+    readyState: 'complete',
+    addEventListener: () => {},
+  };
+
+  class MockCSSStyleSheet {
+    cssText = '';
+    replaceSync(css: string) {
+      this.cssText = css;
+    }
+  }
+
+  const win: Record<string, unknown> = {
+    __pingilotAssets: assets,
+    chrome: {
+      webview: {
+        postMessage(raw: string) {
+          posted.push(JSON.parse(raw) as Record<string, unknown>);
+        },
+      },
+    },
+  };
+
+  const runScript = (code: string) => {
+    const fn = new Function('window', 'document', 'CSSStyleSheet', code);
+    fn(win, doc, MockCSSStyleSheet);
+  };
+
+  runScript(bridgeJs);
+  runScript(ferdiumShimJs);
+
+  return { window: win, document: doc, posted };
+}
+
+describe('injected bridge, ferdium shim, and recipe wrapper', () => {
+  it('defines non-writable window.__pingilot and clamps setBadge', () => {
+    const env = createMockEnv();
+    const bridge = env.window.__pingilot as {
+      setBadge: (d: unknown, i?: unknown) => void;
+      setDialogTitle: (t: unknown) => void;
+    };
+
+    expect(bridge).toBeDefined();
+    expect(() => {
+      (env.window as Record<string, unknown>).__pingilot = null;
+    }).toThrow();
+
+    bridge.setBadge(3, -2);
+    bridge.setBadge('7', '2');
+    bridge.setDialogTitle('Alice');
+
+    expect(env.posted).toEqual([
+      { ch: 'pingilot', v: 1, type: 'badge', direct: 3, indirect: 0 },
+      { ch: 'pingilot', v: 1, type: 'badge', direct: 7, indirect: 2 },
+      { ch: 'pingilot', v: 1, type: 'dialogTitle', title: 'Alice' },
+    ]);
+  });
+
+  it('injectCSS uses adoptedStyleSheets, injectJSUnsafe posts injectJs, and unsupported APIs warn once', () => {
+    const env = createMockEnv({ 'service.css': 'h1 { color: rgb(220, 38, 38); }' });
+    const ferdium = env.window.Ferdium as {
+      injectCSS: (p: string) => void;
+      injectJSUnsafe: (p: string) => void;
+      safeParseInt: (v: unknown) => number;
+      someMissingApi: () => void;
+    };
+
+    ferdium.injectCSS('/virtual/service.css');
+    const sheets = env.document.adoptedStyleSheets as Array<{ cssText: string }>;
+    expect(sheets).toHaveLength(1);
+    expect(sheets[0]?.cssText).toBe('h1 { color: rgb(220, 38, 38); }');
+
+    ferdium.injectJSUnsafe('/virtual/extra.js');
+    expect(ferdium.safeParseInt('42')).toBe(42);
+    expect(ferdium.safeParseInt('nope')).toBe(0);
+
+    ferdium.someMissingApi();
+    ferdium.someMissingApi();
+
+    expect(env.posted).toEqual([
+      { ch: 'pingilot', v: 1, type: 'injectJs', file: 'extra.js' },
+      {
+        ch: 'pingilot',
+        v: 1,
+        type: 'log',
+        level: 'warn',
+        msg: 'unsupported Ferdium API: someMissingApi',
+      },
+    ]);
+  });
+
+  it('recipe-wrapper executes module.exports with Ferdium and settings and posts ready', () => {
+    const env = createMockEnv();
+    const wrapped = recipeWrapperJs
+      .replaceAll('__RECIPE_ID__', 'slack')
+      .replaceAll('__RECIPE_VERSION__', '1.0.0')
+      .replaceAll('/*__SETTINGS__*/ {}', JSON.stringify({ teamId: 'acme' }))
+      .replaceAll(
+        '/*__RECIPE_SOURCE__*/',
+        `module.exports = (Ferdium, settings) => {
+          Ferdium.setDialogTitle(settings.teamId);
+          Ferdium.setBadge(4, 1);
+        };`,
+      );
+
+    const fn = new Function('window', 'document', wrapped);
+    fn(env.window, env.document);
+
+    expect(env.posted).toEqual([
+      { ch: 'pingilot', v: 1, type: 'dialogTitle', title: 'acme' },
+      { ch: 'pingilot', v: 1, type: 'badge', direct: 4, indirect: 1 },
+      { ch: 'pingilot', v: 1, type: 'ready', recipe: 'slack', recipeVersion: '1.0.0' },
+    ]);
+  });
+
+  it('whatsapp, slack, and gmail recipes report expected badge counts through recipe-wrapper', () => {
+    const runRecipe = (
+      id: string,
+      source: string,
+      title: string,
+      selectors: Record<string, Array<{ textContent: string }>>,
+    ) => {
+      const posted: Array<Record<string, unknown>> = [];
+      let loopFn: (() => void) | null = null;
+      const doc = {
+        adoptedStyleSheets: [],
+        readyState: 'complete',
+        title,
+        addEventListener: () => {},
+        querySelector: (sel: string) => selectors[sel]?.[0] ?? null,
+        querySelectorAll: (sel: string) => selectors[sel] ?? [],
+      };
+      const win: Record<string, unknown> = {
+        __pingilotAssets: {},
+        chrome: {
+          webview: {
+            postMessage(raw: string) {
+              posted.push(JSON.parse(raw) as Record<string, unknown>);
+            },
+          },
+        },
+      };
+      const setIntervalSpy = vi.fn((fn: () => void) => {
+        loopFn = fn;
+        return 1;
+      });
+      new Function('window', 'document', bridgeJs)(win, doc);
+      new Function('window', 'document', 'setInterval', ferdiumShimJs)(win, doc, setIntervalSpy);
+      const wrapped = recipeWrapperJs
+        .replaceAll('__RECIPE_ID__', id)
+        .replaceAll('__RECIPE_VERSION__', '1.0.0')
+        .replaceAll('/*__SETTINGS__*/ {}', '{}')
+        .replaceAll('/*__RECIPE_SOURCE__*/', source);
+      new Function('window', 'document', wrapped)(win, doc);
+      if (loopFn) (loopFn as () => void)();
+      return posted;
+    };
+
+    const waPosted = runRecipe('whatsapp', whatsappWebviewJs, '(4) WhatsApp', {});
+    expect(waPosted).toContainEqual({ ch: 'pingilot', v: 1, type: 'badge', direct: 4, indirect: 0 });
+
+    const slackPosted = runRecipe('slack', slackWebviewJs, 'Slack | Acme', {
+      '.p-channel_sidebar__badge, [data-qa="channel_sidebar_badge"], .c-mention_badge': [
+        { textContent: '2' },
+        { textContent: '3' },
+      ],
+      '.p-channel_sidebar__channel--unread:not(.p-channel_sidebar__channel--muted)': [
+        { textContent: '' },
+      ],
+    });
+    expect(slackPosted).toContainEqual({
+      ch: 'pingilot',
+      v: 1,
+      type: 'badge',
+      direct: 5,
+      indirect: 1,
+    });
+
+    const gmailPosted = runRecipe('gmail', gmailWebviewJs, 'Inbox (1,234) - user@example.com', {});
+    expect(gmailPosted).toContainEqual({
+      ch: 'pingilot',
+      v: 1,
+      type: 'badge',
+      direct: 1234,
+      indirect: 0,
+    });
+  });
+});

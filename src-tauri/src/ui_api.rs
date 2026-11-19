@@ -7,7 +7,8 @@
 //! a thread-local there (it isn't `Send`; see `services::manager::runtime`).
 
 use pingilot_core::ServiceId;
-use pingilot_core::config::{ServiceConfig, Workspace};
+use pingilot_core::badges::sidebar_label;
+use pingilot_core::config::{ResourcePolicy, ServiceConfig, Workspace};
 use pingilot_core::lifecycle::Lifecycle;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -29,11 +30,30 @@ pub fn app_info() -> AppInfo {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ServiceSummary {
-    id: ServiceId,
-    name: String,
-    state: Lifecycle,
-    active: bool,
+    pub id: ServiceId,
+    pub recipe_id: String,
+    pub name: String,
+    pub state: Lifecycle,
+    pub active: bool,
+    pub icon_svg: Option<String>,
+    pub unread_label: String,
+    pub direct_count: u32,
+    pub indirect_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeSummary {
+    pub id: String,
+    pub name: String,
+    pub icon_svg: String,
+    pub service_url: String,
+    pub has_team_id: bool,
+    pub url_input_prefix: Option<String>,
+    pub url_input_suffix: Option<String>,
+    pub has_custom_url: bool,
 }
 
 /// Plain read from `AppState`, which is `Send + Sync` and safe from any
@@ -41,51 +61,150 @@ pub struct ServiceSummary {
 #[tauri::command]
 pub fn list_services(state: State<'_, AppState>) -> Vec<ServiceSummary> {
     let active = state.active();
-    let config = state.read_config();
-    let to_summary = |svc: &ServiceConfig| ServiceSummary {
-        id: svc.id,
-        name: svc.name.clone(),
-        state: state.lifecycle(svc.id),
-        active: active == Some(svc.id),
-    };
-    let Some(workspace) = config.workspaces.first() else {
-        return config.services.iter().map(to_summary).collect();
-    };
-    let mut out = Vec::with_capacity(config.services.len());
-    for id in &workspace.service_ids {
-        if let Some(svc) = config.services.iter().find(|s| s.id == *id) {
-            out.push(to_summary(svc));
+    let ordered: Vec<ServiceConfig> = {
+        let config = state.read_config();
+        let Some(workspace) = config.workspaces.first() else {
+            return config
+                .services
+                .iter()
+                .map(|svc| summarize_service(&state, svc, active))
+                .collect();
+        };
+        let mut out = Vec::with_capacity(config.services.len());
+        for id in &workspace.service_ids {
+            if let Some(svc) = config.services.iter().find(|s| s.id == *id) {
+                out.push(svc.clone());
+            }
         }
-    }
-    for svc in &config.services {
-        if !workspace.service_ids.contains(&svc.id) {
-            out.push(to_summary(svc));
+        for svc in &config.services {
+            if !workspace.service_ids.contains(&svc.id) {
+                out.push(svc.clone());
+            }
         }
-    }
-    out
+        out
+    };
+    ordered
+        .iter()
+        .map(|svc| summarize_service(&state, svc, active))
+        .collect()
 }
 
-/// Registers a new custom-URL service in the current workspace (creating a
-/// default one if there isn't one yet). Doesn't create a webview itself —
-/// that happens the first time the UI activates it — so there's no
-/// WebView2 deadlock risk and this stays a plain, synchronous command.
-#[tauri::command]
-pub fn add_custom_service(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    name: String,
-    url: String,
-) -> Result<ServiceId, String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("name must not be empty".into());
+fn summarize_service(
+    state: &AppState,
+    svc: &ServiceConfig,
+    active: Option<ServiceId>,
+) -> ServiceSummary {
+    let rt = state.runtime(svc.id);
+    let visible = if svc.enabled && rt.state != Lifecycle::Disabled {
+        rt.unread.visible(&svc.badges)
+    } else {
+        pingilot_core::badges::Unread::ZERO
+    };
+    ServiceSummary {
+        id: svc.id,
+        recipe_id: svc.recipe_id.clone(),
+        name: svc.name.clone(),
+        state: rt.state,
+        active: active == Some(svc.id),
+        icon_svg: state
+            .recipes()
+            .get(&svc.recipe_id)
+            .map(|r| r.icon_svg.clone()),
+        unread_label: sidebar_label(visible),
+        direct_count: visible.direct,
+        indirect_count: visible.indirect,
     }
-    let parsed = url::Url::parse(&url).map_err(|err| format!("invalid URL: {err}"))?;
+}
+
+#[tauri::command]
+pub fn list_recipes(state: State<'_, AppState>) -> Vec<RecipeSummary> {
+    state
+        .recipes()
+        .list()
+        .into_iter()
+        .map(|r| RecipeSummary {
+            id: r.manifest.id.clone(),
+            name: r.manifest.name.clone(),
+            icon_svg: r.icon_svg.clone(),
+            service_url: r.manifest.config.service_url.clone(),
+            has_team_id: r.manifest.config.has_team_id,
+            url_input_prefix: r.manifest.config.url_input_prefix.clone(),
+            url_input_suffix: r.manifest.config.url_input_suffix.clone(),
+            has_custom_url: r.manifest.config.has_custom_url,
+        })
+        .collect()
+}
+
+struct NewServiceParams {
+    recipe_id: String,
+    name: String,
+    team_id: Option<String>,
+    custom_url: Option<String>,
+    notifications_enabled: bool,
+}
+
+fn validate_http_url(raw: &str) -> Result<String, String> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|err| format!("invalid URL: {err}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("only http:// and https:// URLs are supported".into());
     }
+    Ok(parsed.into())
+}
 
-    let service = ServiceConfig::new("custom", name, parsed.as_str());
+fn create_service(
+    app: &AppHandle,
+    state: &AppState,
+    params: NewServiceParams,
+) -> Result<ServiceId, String> {
+    let name = params.name.trim();
+    if name.is_empty() {
+        return Err("name must not be empty".into());
+    }
+    let cleaned_team = params
+        .team_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let cleaned_custom_url = params
+        .custom_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (resolved_url, default_resources) = if params.recipe_id == "custom" {
+        let raw_url = cleaned_custom_url.ok_or_else(|| "URL must not be empty".to_string())?;
+        (validate_http_url(raw_url)?, ResourcePolicy::Default)
+    } else {
+        let recipe = state
+            .recipes()
+            .get(&params.recipe_id)
+            .ok_or_else(|| format!("unknown recipe: {}", params.recipe_id))?;
+        let raw_url = if recipe.manifest.config.has_custom_url
+            && let Some(custom) = cleaned_custom_url
+        {
+            custom.to_string()
+        } else {
+            recipe
+                .manifest
+                .resolve_url(cleaned_team.as_deref())
+                .map_err(|err| err.to_string())?
+        };
+        let resources = recipe
+            .manifest
+            .pingilot
+            .as_ref()
+            .and_then(|p| p.default_resources)
+            .map(ResourcePolicy::from)
+            .unwrap_or_default();
+        (validate_http_url(&raw_url)?, resources)
+    };
+
+    let mut service = ServiceConfig::new(params.recipe_id, name, resolved_url);
+    service.team_id = cleaned_team;
+    service.notifications.enabled = params.notifications_enabled;
+    service.resources = default_resources;
+
     let id = service.id;
     state.write_config(|config| {
         config.services.push(service);
@@ -102,6 +221,53 @@ pub fn add_custom_service(
 
     let _ = app.emit("service-added", id);
     Ok(id)
+}
+
+/// Registers a service from a bundled/user recipe or `"custom"` URL.
+/// Doesn't create a webview itself — that happens when activated — so it
+/// cannot deadlock WebView2 and stays a plain synchronous command.
+#[tauri::command]
+pub fn add_service(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    recipe_id: String,
+    name: String,
+    team_id: Option<String>,
+    custom_url: Option<String>,
+    notifications_enabled: Option<bool>,
+) -> Result<ServiceId, String> {
+    create_service(
+        &app,
+        &state,
+        NewServiceParams {
+            recipe_id,
+            name,
+            team_id,
+            custom_url,
+            notifications_enabled: notifications_enabled.unwrap_or(true),
+        },
+    )
+}
+
+/// Convenience wrapper for M1 callers adding a bare `"custom"` service.
+#[tauri::command]
+pub fn add_custom_service(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    url: String,
+) -> Result<ServiceId, String> {
+    create_service(
+        &app,
+        &state,
+        NewServiceParams {
+            recipe_id: "custom".into(),
+            name,
+            team_id: None,
+            custom_url: Some(url),
+            notifications_enabled: true,
+        },
+    )
 }
 
 /// Activates (or creates) a service's webview. Fire-and-forget: the actual

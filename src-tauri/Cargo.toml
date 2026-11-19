@@ -27,6 +27,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 pingilot-core.workspace = true
 url.workspace = true
+tiny-skia.workspace = true
+ab_glyph.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 pingilot-win.workspace = true

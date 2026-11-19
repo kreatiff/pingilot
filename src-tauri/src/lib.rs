@@ -6,6 +6,7 @@ mod badges;
 mod bridge;
 mod notify;
 mod onepassword;
+mod recipes;
 mod scheduler;
 mod services;
 mod state;
@@ -31,6 +32,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ui_api::app_info,
             ui_api::list_services,
+            ui_api::list_recipes,
+            ui_api::add_service,
             ui_api::add_custom_service,
             ui_api::activate_service,
             ui_api::set_modal_open,

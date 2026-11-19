@@ -1,9 +1,7 @@
 // Wraps a recipe's webview.js as a CommonJS module and runs it on DOMContentLoaded.
-// Rust replaces the four placeholders below when it assembles the init scripts (M2):
-//   __RECIPE_ID__, __RECIPE_VERSION__  plain strings (validated recipe id and semver)
-//   /*__RECIPE_SOURCE__*/              the recipe's webview.js
-//   /*__SETTINGS__*/                   a JSON object literal, e.g. {"teamId":"acme"}
-// The placeholders sit in comments or strings so this file is valid JS as-is.
+// Rust replaces the four template markers below (RECIPE_ID, RECIPE_VERSION,
+// RECIPE_SOURCE, SETTINGS) when assembling the init scripts (M2).
+// The markers sit in comments or strings so this file is valid JS as-is.
 (() => {
   'use strict';
   const bridge = window.__pingilot;

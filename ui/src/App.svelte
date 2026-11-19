@@ -1,30 +1,47 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { appInfo, type AppInfo } from './lib/api';
   import {
+    appInfo,
     listServices,
-    addCustomService,
+    listRecipes,
+    addService,
     activateService,
     setModalOpen,
     onServiceEvents,
+    type AppInfo,
     type ServiceSummary,
+    type RecipeSummary,
     type UnlistenFn,
   } from './lib/api';
 
   let info = $state<AppInfo | null>(null);
   let services = $state<ServiceSummary[]>([]);
+  let recipes = $state<RecipeSummary[]>([]);
   let showAddForm = $state(false);
+  let recipeSearch = $state('');
+  let selectedRecipe = $state<RecipeSummary | 'custom' | null>(null);
   let newName = $state('');
+  let newTeamId = $state('');
   let newUrl = $state('');
+  let newNotifications = $state(true);
   let addError = $state<string | null>(null);
   let unlisten: UnlistenFn | null = null;
+
+  const filteredRecipes = $derived(
+    recipes.filter((r) => {
+      const q = recipeSearch.trim().toLowerCase();
+      return !q || r.name.toLowerCase().includes(q) || r.id.toLowerCase().includes(q);
+    }),
+  );
 
   async function refresh() {
     services = await listServices();
   }
 
   onMount(async () => {
-    info = await appInfo();
+    const [loadedInfo, loadedRecipes] = await Promise.all([appInfo(), listRecipes()]);
+    info = loadedInfo;
+    recipes = loadedRecipes;
     await refresh();
     unlisten = await onServiceEvents(refresh);
   });
@@ -35,6 +52,10 @@
 
   function initial(name: string): string {
     return name.trim().charAt(0).toUpperCase() || '?';
+  }
+
+  function svgDataUrl(svg: string): string {
+    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
   }
 
   // SPEC "UI shell": dimmed when Unloaded, a small moon when Suspended, a
@@ -53,7 +74,23 @@
   async function toggleAddForm(open: boolean) {
     showAddForm = open;
     addError = null;
+    if (open) {
+      recipeSearch = '';
+      selectedRecipe = null;
+      if (recipes.length === 0) {
+        recipes = await listRecipes();
+      }
+    }
     await setModalOpen(open);
+  }
+
+  function pickRecipe(choice: RecipeSummary | 'custom') {
+    selectedRecipe = choice;
+    addError = null;
+    newName = choice === 'custom' ? '' : choice.name;
+    newTeamId = '';
+    newUrl = '';
+    newNotifications = true;
   }
 
   async function onActivate(id: string) {
@@ -68,11 +105,21 @@
 
   async function onAddService(event: SubmitEvent) {
     event.preventDefault();
+    if (!selectedRecipe) return;
     addError = null;
     try {
-      const id = await addCustomService(newName, newUrl);
+      const id = await addService({
+        recipeId: selectedRecipe === 'custom' ? 'custom' : selectedRecipe.id,
+        name: newName,
+        teamId: selectedRecipe !== 'custom' && selectedRecipe.hasTeamId ? newTeamId : null,
+        customUrl:
+          selectedRecipe === 'custom' || selectedRecipe.hasCustomUrl ? newUrl : null,
+        notificationsEnabled: newNotifications,
+      });
       newName = '';
+      newTeamId = '';
       newUrl = '';
+      selectedRecipe = null;
       showAddForm = false;
       await setModalOpen(false);
       await activateService(id);
@@ -105,7 +152,16 @@
           title={service.name}
           onclick={() => onActivate(service.id)}
         >
-          <span class="avatar">{initial(service.name)}</span>
+          {#if service.iconSvg}
+            <img class="recipe-icon" src={svgDataUrl(service.iconSvg)} alt="" />
+          {:else}
+            <span class="avatar">{initial(service.name)}</span>
+          {/if}
+          {#if service.directCount > 0}
+            <span class="unread-badge">{service.unreadLabel}</span>
+          {:else if service.indirectCount > 0}
+            <span class="unread-dot" aria-hidden="true"></span>
+          {/if}
           {#if stateBadge(service.state)}
             <span class="badge" aria-hidden="true">{stateBadge(service.state)}</span>
           {/if}
@@ -123,24 +179,79 @@
   </nav>
 
   {#if showAddForm}
-    <form class="add-form" onsubmit={onAddService}>
-      <h2>Add service</h2>
-      <label>
-        Name
-        <input type="text" bind:value={newName} required placeholder="My service" />
-      </label>
-      <label>
-        URL
-        <input type="url" bind:value={newUrl} required placeholder="https://example.com" />
-      </label>
-      {#if addError}
-        <p class="error">{addError}</p>
+    <div class="add-dialog">
+      {#if selectedRecipe === null}
+        <div class="dialog-header">
+          <h2>Add service</h2>
+          <button type="button" class="ghost" onclick={() => toggleAddForm(false)}>Close</button>
+        </div>
+        <input
+          class="search"
+          type="search"
+          bind:value={recipeSearch}
+          placeholder="Search services..."
+        />
+        <div class="catalog">
+          {#each filteredRecipes as recipe (recipe.id)}
+            <button type="button" class="catalog-item" onclick={() => pickRecipe(recipe)}>
+              <img class="catalog-icon" src={svgDataUrl(recipe.iconSvg)} alt="" />
+              <span>{recipe.name}</span>
+            </button>
+          {/each}
+          <button type="button" class="catalog-item" onclick={() => pickRecipe('custom')}>
+            <span class="catalog-custom">+</span>
+            <span>Custom Website</span>
+          </button>
+        </div>
+      {:else}
+        <form class="add-form" onsubmit={onAddService}>
+          <div class="dialog-header">
+            <button type="button" class="ghost" onclick={() => (selectedRecipe = null)}>← Back</button>
+            <h2>{selectedRecipe === 'custom' ? 'Custom Website' : selectedRecipe.name}</h2>
+          </div>
+          <label>
+            Name
+            <input type="text" bind:value={newName} required placeholder="My service" />
+          </label>
+          {#if selectedRecipe !== 'custom' && selectedRecipe.hasTeamId}
+            <label>
+              Team ID
+              <div class="team-row">
+                {#if selectedRecipe.urlInputPrefix}
+                  <span class="affix">{selectedRecipe.urlInputPrefix}</span>
+                {/if}
+                <input type="text" bind:value={newTeamId} required placeholder="acme" />
+                {#if selectedRecipe.urlInputSuffix}
+                  <span class="affix">{selectedRecipe.urlInputSuffix}</span>
+                {/if}
+              </div>
+            </label>
+          {/if}
+          {#if selectedRecipe === 'custom' || selectedRecipe.hasCustomUrl}
+            <label>
+              URL
+              <input
+                type="url"
+                bind:value={newUrl}
+                required={selectedRecipe === 'custom'}
+                placeholder="https://example.com"
+              />
+            </label>
+          {/if}
+          <label class="checkbox">
+            <input type="checkbox" bind:checked={newNotifications} />
+            <span>Enable notifications</span>
+          </label>
+          {#if addError}
+            <p class="error">{addError}</p>
+          {/if}
+          <div class="actions">
+            <button type="button" onclick={() => toggleAddForm(false)}>Cancel</button>
+            <button type="submit">Add</button>
+          </div>
+        </form>
       {/if}
-      <div class="actions">
-        <button type="button" onclick={() => toggleAddForm(false)}>Cancel</button>
-        <button type="submit">Add</button>
-      </div>
-    </form>
+    </div>
   {:else if services.length === 0}
     <main class="empty">
       <h1>Pingilot</h1>
@@ -179,6 +290,7 @@
     gap: 8px;
     align-items: center;
     overflow-y: auto;
+    padding: 4px 0;
   }
   .service {
     position: relative;
@@ -191,6 +303,7 @@
     cursor: pointer;
     display: grid;
     place-items: center;
+    padding: 0;
   }
   .service.active {
     border-color: var(--accent);
@@ -198,8 +311,37 @@
   .service.dimmed {
     opacity: 0.5;
   }
+  .recipe-icon {
+    width: 24px;
+    height: 24px;
+    display: block;
+  }
   .avatar {
     font-weight: 600;
+  }
+  .unread-badge {
+    position: absolute;
+    top: -4px;
+    right: -6px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: #dc2626;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
+  }
+  .unread-dot {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    background: #dc2626;
   }
   .badge {
     position: absolute;
@@ -230,22 +372,76 @@
   .meta {
     font-size: 12px;
   }
-  .add-form {
+  .add-dialog {
     align-self: start;
     margin: 24px;
     padding: 16px;
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 12px;
+    width: 440px;
+    max-width: calc(100% - 48px);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .dialog-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .dialog-header h2 {
+    margin: 0;
+    font-size: 15px;
+    color: var(--text);
+  }
+  .search {
+    font: inherit;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--text);
+  }
+  .catalog {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+  .catalog-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 12px 8px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--rail-bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    text-align: center;
+  }
+  .catalog-icon {
+    width: 28px;
+    height: 28px;
+  }
+  .catalog-custom {
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    font-size: 20px;
+    color: var(--muted);
+  }
+  .add-form {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    width: 280px;
-  }
-  .add-form h2 {
-    margin: 0;
-    font-size: 14px;
-    color: var(--text);
   }
   .add-form label {
     display: flex;
@@ -254,20 +450,37 @@
     font-size: 12px;
     color: var(--muted);
   }
-  .add-form input {
+  .add-form label.checkbox {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    color: var(--text);
+  }
+  .add-form input:not([type='checkbox']) {
     font: inherit;
     padding: 6px 8px;
     border: 1px solid var(--border);
     border-radius: 6px;
     background: var(--bg);
     color: var(--text);
+    flex: 1;
+    min-width: 0;
   }
-  .add-form .actions {
+  .team-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .affix {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .actions {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
   }
-  .add-form button {
+  .add-dialog button:not(.catalog-item) {
     font: inherit;
     padding: 6px 12px;
     border-radius: 6px;
@@ -275,6 +488,12 @@
     background: var(--rail-bg);
     color: var(--text);
     cursor: pointer;
+  }
+  .add-dialog button.ghost {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 4px 6px;
   }
   .error {
     color: #c0392b;

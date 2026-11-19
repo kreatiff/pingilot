@@ -16,6 +16,7 @@ use crate::state::AppState;
 
 pub const MAIN_WINDOW: &str = "main";
 pub const SIDEBAR_WEBVIEW: &str = "sidebar";
+pub const MAIN_TRAY: &str = "main-tray";
 
 /// Left rail width in logical pixels (SPEC "UI shell").
 const RAIL_WIDTH: i32 = 64;
@@ -74,7 +75,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_hide, &quit])?;
 
-    let mut builder = TrayIconBuilder::with_id("main-tray")
+    let mut builder = TrayIconBuilder::with_id(MAIN_TRAY)
         .tooltip("Pingilot")
         .show_menu_on_left_click(false)
         .menu(&menu)
@@ -178,6 +179,7 @@ fn watch_layout(window: &tauri::window::Window) {
                 logical.width,
                 logical.height,
             ));
+            crate::badges::sync_shell_badges(window_for_closure.app_handle());
         }
         WindowEvent::CloseRequested { api, .. } => {
             let close_to_tray = window_for_closure
