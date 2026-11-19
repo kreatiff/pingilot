@@ -17,20 +17,35 @@
 //! thread-local instead, matching SPEC "Threading rules" (every WebView2
 //! call stays on the UI thread).
 
+use std::time::Instant;
+
 use pingilot_core::ServiceId;
+#[cfg(test)]
+use pingilot_core::config::{Decision, NotificationPrefs, PermissionKind};
 use pingilot_core::config::{ServiceConfig, Workspace};
 use pingilot_core::host::{HostEvent, HostEventSink, Rect, WebviewHost, WebviewSpec};
 use pingilot_core::lifecycle::{self, Effect, Lifecycle};
+use pingilot_core::navigation::ALLOWED_APP_SCHEMES;
+use pingilot_core::notify::ToastSpec;
 
 use crate::bridge::{BridgeEffect, BridgeTracker};
-use crate::state::AppState;
+use crate::notify::{
+    ClickAction, NotificationManager, NotificationSource, NotifyOutcome, local_minute_of_day,
+};
+use crate::state::{AppState, PendingPermissionPrompt};
 
 pub struct ServiceManager<H: WebviewHost> {
     host: H,
     active: Option<ServiceId>,
     bounds: Rect,
     modal_open: bool,
+    window_focused: bool,
     bridge: BridgeTracker,
+    notify: NotificationManager,
+    pending_toasts: Vec<(u64, ServiceId, ToastSpec)>,
+    pending_external_urls: Vec<String>,
+    pending_prompts: Vec<PendingPermissionPrompt>,
+    pending_taskbar_flashes: u32,
 }
 
 impl<H: WebviewHost> ServiceManager<H> {
@@ -40,8 +55,36 @@ impl<H: WebviewHost> ServiceManager<H> {
             active: None,
             bounds,
             modal_open: false,
+            window_focused: true,
             bridge: BridgeTracker::default(),
+            notify: NotificationManager::new(),
+            pending_toasts: Vec::new(),
+            pending_external_urls: Vec::new(),
+            pending_prompts: Vec::new(),
+            pending_taskbar_flashes: 0,
         }
+    }
+
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+    }
+
+    pub fn drain_toasts(&mut self) -> Vec<(u64, ServiceId, ToastSpec)> {
+        std::mem::take(&mut self.pending_toasts)
+    }
+
+    pub fn drain_external_urls(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_external_urls)
+    }
+
+    pub fn drain_prompts(&mut self) -> Vec<PendingPermissionPrompt> {
+        std::mem::take(&mut self.pending_prompts)
+    }
+
+    pub fn take_taskbar_flash(&mut self) -> bool {
+        let count = self.pending_taskbar_flashes;
+        self.pending_taskbar_flashes = 0;
+        count > 0
     }
 
     /// SPEC "Startup": show the workspace's last active service (falling
@@ -137,8 +180,7 @@ impl<H: WebviewHost> ServiceManager<H> {
         self.bridge.flush_pending(state, id, now_ms)
     }
 
-    /// A real `WebviewHost` pushed this back (`NavigationCompleted`,
-    /// `ProcessFailed`, `WebMessageReceived`, `DocumentTitleChanged`).
+    /// A real `WebviewHost` pushed this back.
     pub fn handle_host_event(
         &mut self,
         state: &AppState,
@@ -147,7 +189,7 @@ impl<H: WebviewHost> ServiceManager<H> {
     ) -> Vec<BridgeEffect> {
         match event {
             HostEvent::NavigationCompleted => {
-                state.mark_navigated(id, std::time::Instant::now());
+                state.mark_navigated(id, Instant::now());
                 let ev = lifecycle::Event::NavigationCompleted {
                     selected: self.active == Some(id),
                 };
@@ -156,28 +198,273 @@ impl<H: WebviewHost> ServiceManager<H> {
             }
             HostEvent::ProcessFailed => {
                 self.bridge.reset(id);
+                state.remove_prompts_for_service(id);
                 self.drive(state, id, lifecycle::Event::ProcessFailed, no_sink());
                 Vec::new()
             }
             HostEvent::WebMessageReceived { message } => {
                 let effects = self.bridge.handle_raw(state, id, &message);
                 for fx in &effects {
-                    if let BridgeEffect::ExecuteScript(code) = fx
-                        && let Err(err) = self.host.execute_script(id, code)
-                    {
-                        tracing::warn!(?err, "ServiceManager: execute_script failed");
+                    match fx {
+                        BridgeEffect::ExecuteScript(code) => {
+                            if let Err(err) = self.host.execute_script(id, code) {
+                                tracing::warn!(?err, "ServiceManager: execute_script failed");
+                            }
+                        }
+                        BridgeEffect::MediaChanged(capturing) => {
+                            state.set_capturing_media(id, *capturing);
+                        }
+                        BridgeEffect::Notification {
+                            title,
+                            body,
+                            tag,
+                            silent,
+                        } => {
+                            self.evaluate_notification(
+                                state,
+                                id,
+                                NotificationSource::JsFallback { tag: tag.clone() },
+                                title,
+                                body,
+                                tag.as_deref(),
+                                *silent,
+                            );
+                        }
+                        BridgeEffect::BadgesChanged
+                        | BridgeEffect::TitleChanged
+                        | BridgeEffect::ScheduleBadgeFlush { .. } => {}
                     }
                 }
                 effects
             }
             HostEvent::DocumentTitleChanged { title } => {
-                if state.on_title_changed(id, title, std::time::Instant::now()) {
+                if state.on_title_changed(id, title, Instant::now()) {
                     vec![BridgeEffect::BadgesChanged]
                 } else {
                     Vec::new()
                 }
             }
+            HostEvent::NotificationReceived {
+                notification_id,
+                title,
+                body,
+                tag,
+                silent,
+            } => {
+                self.evaluate_notification(
+                    state,
+                    id,
+                    NotificationSource::Native { notification_id },
+                    &title,
+                    &body,
+                    tag.as_deref(),
+                    silent,
+                );
+                Vec::new()
+            }
+            HostEvent::NotificationCloseRequested { notification_id } => {
+                self.notify.close_native(id, notification_id);
+                Vec::new()
+            }
+            HostEvent::PermissionRequested {
+                request_id,
+                kind,
+                origin,
+            } => {
+                let service_name = state
+                    .read_config()
+                    .services
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map_or_else(|| "Service".to_string(), |s| s.name.clone());
+                let prompt = PendingPermissionPrompt {
+                    request_id,
+                    service_id: id,
+                    service_name,
+                    kind,
+                    origin,
+                };
+                state.push_permission_prompt(prompt.clone());
+                self.pending_prompts.push(prompt);
+                Vec::new()
+            }
+            HostEvent::NewWindowRequested { .. } => {
+                tracing::debug!(?id, "ServiceManager: popup window opened");
+                Vec::new()
+            }
+            HostEvent::ExternalNavigationRequested { uri } => {
+                if is_allowed_external_url(&uri) {
+                    self.pending_external_urls.push(uri);
+                } else {
+                    tracing::debug!(?id, "ServiceManager: blocked external navigation scheme");
+                }
+                Vec::new()
+            }
+            HostEvent::AudibleChanged { audible } => {
+                state.set_audible(id, audible);
+                Vec::new()
+            }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_notification(
+        &mut self,
+        state: &AppState,
+        id: ServiceId,
+        source: NotificationSource,
+        title: &str,
+        body: &str,
+        tag: Option<&str>,
+        page_silent: bool,
+    ) {
+        let outcome = self.notify.handle_incoming(
+            state,
+            id,
+            source,
+            title,
+            body,
+            tag,
+            page_silent,
+            self.window_focused,
+            local_minute_of_day(),
+            Instant::now(),
+        );
+        match outcome {
+            NotifyOutcome::Shown {
+                toast_id,
+                spec,
+                report_shown,
+            } => {
+                if let Some(nid) = report_shown {
+                    let _ = self.host.report_notification_shown(id, nid);
+                }
+                if spec.flash_taskbar {
+                    self.pending_taskbar_flashes = self.pending_taskbar_flashes.saturating_add(1);
+                }
+                self.pending_toasts.push((toast_id, id, spec));
+            }
+            NotifyOutcome::Suppressed {
+                flash_taskbar,
+                report_closed,
+            } => {
+                if flash_taskbar {
+                    self.pending_taskbar_flashes = self.pending_taskbar_flashes.saturating_add(1);
+                }
+                if let Some(nid) = report_closed {
+                    let _ = self.host.report_notification_closed(id, nid);
+                }
+            }
+            NotifyOutcome::Deduplicated { report_closed } => {
+                if let Some(nid) = report_closed {
+                    let _ = self.host.report_notification_closed(id, nid);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn resolve_permission(
+        &mut self,
+        state: &AppState,
+        request_id: u64,
+        allow: bool,
+        remember: bool,
+    ) -> Option<PendingPermissionPrompt> {
+        let prompt = state.take_permission_prompt(request_id)?;
+        if remember {
+            let decision = if allow {
+                Decision::Allow
+            } else {
+                Decision::Deny
+            };
+            state.set_permission_decision(prompt.service_id, prompt.kind, decision);
+            if state.lifecycle(prompt.service_id).has_webview() {
+                let _ = self.host.set_permission_decision(
+                    prompt.service_id,
+                    prompt.kind,
+                    Some(decision),
+                );
+            }
+        }
+        if state.lifecycle(prompt.service_id).has_webview()
+            && let Err(err) = self
+                .host
+                .resolve_permission(prompt.service_id, request_id, allow)
+        {
+            tracing::warn!(?err, "ServiceManager: resolve_permission failed");
+        }
+        Some(prompt)
+    }
+
+    #[cfg(test)]
+    pub fn set_notifications_enabled(
+        &mut self,
+        state: &AppState,
+        id: ServiceId,
+        prefs: NotificationPrefs,
+    ) -> bool {
+        if !state.set_service_notifications(id, prefs) {
+            return false;
+        }
+        if state.lifecycle(id).has_webview()
+            && let Err(err) = self.host.set_notifications_enabled(id, prefs.enabled)
+        {
+            tracing::warn!(?err, "ServiceManager: set_notifications_enabled failed");
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub fn reset_permissions(&mut self, state: &AppState, id: ServiceId) -> bool {
+        let stored_keys: Vec<PermissionKind> = {
+            let cfg = state.read_config();
+            let Some(svc) = cfg.services.iter().find(|s| s.id == id) else {
+                return false;
+            };
+            svc.permissions.keys().copied().collect()
+        };
+        state.reset_service_permissions(id);
+        let removed_prompts = state.remove_prompts_for_service(id);
+        if state.lifecycle(id).has_webview() {
+            for kind in stored_keys {
+                let _ = self.host.set_permission_decision(id, kind, None);
+            }
+            for prompt in removed_prompts {
+                let _ = self.host.resolve_permission(id, prompt.request_id, false);
+            }
+        }
+        true
+    }
+
+    pub fn click_toast(
+        &mut self,
+        state: &AppState,
+        toast_id: u64,
+        on_event: HostEventSink,
+    ) -> Option<ServiceId> {
+        let (service_id, action) = self.notify.activate_toast(toast_id)?;
+        self.activate(state, service_id, on_event);
+        match action {
+            ClickAction::Native(nid) => {
+                if let Err(err) = self.host.report_notification_clicked(service_id, nid) {
+                    tracing::warn!(?err, "ServiceManager: report_notification_clicked failed");
+                }
+            }
+            ClickAction::JsFallback { tag } => {
+                let payload = serde_json::json!({
+                    "ch": "pingilot",
+                    "v": 1,
+                    "type": "notificationClick",
+                    "tag": tag,
+                });
+                let script = format!("window.__pingilot && window.__pingilot._receive({payload});");
+                if let Err(err) = self.host.execute_script(service_id, &script) {
+                    tracing::warn!(?err, "ServiceManager: execute_script failed on toast click");
+                }
+            }
+        }
+        Some(service_id)
     }
 
     /// Resize, DPI change, or rail width change: recompute the active
@@ -235,7 +522,10 @@ impl<H: WebviewHost> ServiceManager<H> {
             Effect::SetMemoryLow(low) => self.host.set_memory_low(id, low),
             Effect::TrySuspend => self.host.try_suspend(id).map(|_| ()),
             Effect::Resume => self.host.resume(id),
-            Effect::Close => self.host.close(id),
+            Effect::Close => {
+                state.remove_prompts_for_service(id);
+                self.host.close(id)
+            }
             Effect::Reload => self.host.reload(id),
             // M4: scheduler owns the actual timers; nothing to do here yet.
             Effect::StartIdleTimers => Ok(()),
@@ -257,8 +547,27 @@ impl<H: WebviewHost> ServiceManager<H> {
             zoom: service.zoom,
             visible,
             bounds: self.bounds,
+            notifications_enabled: service.notifications.enabled,
+            permissions: service.permissions.clone(),
+            links: service.links,
+            internal_hosts: recipe
+                .and_then(|r| r.manifest.pingilot.as_ref())
+                .map(|p| p.internal_hosts.clone())
+                .unwrap_or_default(),
+            auth_popup_hosts: recipe
+                .and_then(|r| r.manifest.pingilot.as_ref())
+                .map(|p| p.auth_popup_hosts.clone())
+                .unwrap_or_default(),
         })
     }
+}
+
+fn is_allowed_external_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    let scheme = parsed.scheme();
+    scheme == "http" || scheme == "https" || ALLOWED_APP_SCHEMES.contains(&scheme)
 }
 
 fn resolve_startup_target(workspace: &Workspace, services: &[ServiceConfig]) -> Option<ServiceId> {
@@ -290,12 +599,23 @@ pub mod runtime {
     use std::rc::Rc;
 
     use pingilot_core::ServiceId;
-    use pingilot_core::host::{HostEvent, HostEventSink, Rect};
+    use pingilot_core::config::{Decision, PermissionKind};
+    use pingilot_core::host::{HostEvent, HostEventSink, Rect, WebviewHost as _};
     use pingilot_win::host::Host;
+    use serde::Serialize;
     use tauri::{AppHandle, Emitter as _, Manager as _};
+    use tauri_plugin_opener::OpenerExt as _;
 
     use super::ServiceManager;
-    use crate::state::AppState;
+    use crate::state::{AppState, PendingPermissionPrompt};
+
+    #[derive(Clone, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ToastShownEvent {
+        toast_id: u64,
+        service_id: ServiceId,
+        silent: bool,
+    }
 
     thread_local! {
         static MANAGER: RefCell<Option<ServiceManager<Host>>> = const { RefCell::new(None) };
@@ -311,16 +631,63 @@ pub mod runtime {
         MANAGER.with(|cell| cell.borrow_mut().as_mut().map(f))
     }
 
+    fn flush_side_effects(app_handle: &AppHandle) {
+        let (toasts, external_urls, prompts, flash) = with_manager(|m| {
+            (
+                m.drain_toasts(),
+                m.drain_external_urls(),
+                m.drain_prompts(),
+                m.take_taskbar_flash(),
+            )
+        })
+        .unwrap_or_default();
+
+        for (toast_id, service_id, spec) in toasts {
+            let _ = app_handle.emit(
+                "toast-shown",
+                ToastShownEvent {
+                    toast_id,
+                    service_id,
+                    silent: spec.silent,
+                },
+            );
+            crate::notify::show_os_toast(app_handle, toast_id, &spec);
+        }
+        if flash && let Some(window) = app_handle.get_webview_window(crate::app::MAIN_WINDOW) {
+            let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+        }
+        for prompt in prompts {
+            let _ = app_handle.emit("permission-requested", &prompt);
+        }
+        for uri in external_urls {
+            if let Err(err) = app_handle.opener().open_url(&uri, None::<&str>) {
+                tracing::warn!(?err, "runtime: failed to open external url");
+            }
+        }
+    }
+
     fn event_sink(app_handle: AppHandle) -> HostEventSink {
         Rc::new(move |id: ServiceId, event: HostEvent| {
-            let is_lifecycle_event = matches!(
+            let is_state_event = matches!(
                 event,
-                HostEvent::NavigationCompleted | HostEvent::ProcessFailed
+                HostEvent::NavigationCompleted
+                    | HostEvent::ProcessFailed
+                    | HostEvent::AudibleChanged { .. }
             );
+            let focused = app_handle
+                .get_webview_window(crate::app::MAIN_WINDOW)
+                .and_then(|w| w.is_focused().ok())
+                .unwrap_or(false);
             let state = app_handle.state::<AppState>();
-            let effects = with_manager(|manager| manager.handle_host_event(&state, id, event))
-                .unwrap_or_default();
-            if is_lifecycle_event {
+            let effects = with_manager(|manager| {
+                manager.set_window_focused(focused);
+                manager.handle_host_event(&state, id, event)
+            })
+            .unwrap_or_default();
+            let has_media_change = effects
+                .iter()
+                .any(|fx| matches!(fx, crate::bridge::BridgeEffect::MediaChanged(_)));
+            if is_state_event || has_media_change {
                 let _ = app_handle.emit("service-state-changed", id);
             }
             let mut sync_badges = false;
@@ -345,9 +712,12 @@ pub mod runtime {
                             });
                         });
                     }
-                    crate::bridge::BridgeEffect::ExecuteScript(_) => {}
+                    crate::bridge::BridgeEffect::ExecuteScript(_)
+                    | crate::bridge::BridgeEffect::MediaChanged(_)
+                    | crate::bridge::BridgeEffect::Notification { .. } => {}
                 }
             }
+            flush_side_effects(&app_handle);
             if sync_badges {
                 crate::badges::sync_shell_badges(&app_handle);
             }
@@ -406,6 +776,84 @@ pub mod runtime {
 
     pub fn scale_factor() -> Option<f64> {
         with_manager(|manager| manager.host.scale_factor())
+    }
+
+    pub fn finish_permission_request(
+        app_handle: &AppHandle,
+        prompt: PendingPermissionPrompt,
+        allow: bool,
+        remember: bool,
+    ) {
+        let state = app_handle.state::<AppState>();
+        if !state.lifecycle(prompt.service_id).has_webview() {
+            return;
+        }
+        with_manager(|manager| {
+            if remember {
+                let decision = if allow {
+                    Decision::Allow
+                } else {
+                    Decision::Deny
+                };
+                let _ = manager.host.set_permission_decision(
+                    prompt.service_id,
+                    prompt.kind,
+                    Some(decision),
+                );
+            }
+            if let Err(err) =
+                manager
+                    .host
+                    .resolve_permission(prompt.service_id, prompt.request_id, allow)
+            {
+                tracing::warn!(?err, "runtime: resolve_permission failed");
+            }
+        });
+    }
+
+    pub fn sync_notifications_enabled(app_handle: &AppHandle, id: ServiceId, enabled: bool) {
+        let state = app_handle.state::<AppState>();
+        if !state.lifecycle(id).has_webview() {
+            return;
+        }
+        with_manager(|manager| {
+            if let Err(err) = manager.host.set_notifications_enabled(id, enabled) {
+                tracing::warn!(?err, "runtime: set_notifications_enabled failed");
+            }
+        });
+    }
+
+    pub fn sync_permissions_reset(
+        app_handle: &AppHandle,
+        id: ServiceId,
+        keys: Vec<PermissionKind>,
+        removed_prompts: Vec<PendingPermissionPrompt>,
+    ) {
+        let state = app_handle.state::<AppState>();
+        if !state.lifecycle(id).has_webview() {
+            return;
+        }
+        with_manager(|manager| {
+            for kind in keys {
+                let _ = manager.host.set_permission_decision(id, kind, None);
+            }
+            for prompt in removed_prompts {
+                let _ = manager
+                    .host
+                    .resolve_permission(id, prompt.request_id, false);
+            }
+        });
+    }
+
+    pub fn click_toast(app_handle: &AppHandle, toast_id: u64) -> Result<(), &'static str> {
+        let state = app_handle.state::<AppState>();
+        let sink = event_sink(app_handle.clone());
+        let service_id = with_manager(|manager| manager.click_toast(&state, toast_id, sink))
+            .flatten()
+            .ok_or("toast not found or already activated")?;
+        crate::badges::sync_shell_badges(app_handle);
+        let _ = app_handle.emit("service-activated", service_id);
+        Ok(())
     }
 }
 
@@ -793,5 +1241,227 @@ mod tests {
         assert_eq!(state.lifecycle(b.id), Lifecycle::Loading);
         manager.handle_host_event(&state, b.id, HostEvent::NavigationCompleted);
         assert_eq!(state.lifecycle(b.id), Lifecycle::Background);
+    }
+
+    #[test]
+    fn permission_request_resolves_and_remembers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let a = service(true);
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = vec![a.id];
+            cfg.workspaces.push(ws);
+            cfg.services.push(a.clone());
+            pingilot_core::config::save(&path, &cfg).expect("save");
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+        manager.activate(&state, a.id, no_sink());
+        manager.handle_host_event(&state, a.id, HostEvent::NavigationCompleted);
+        manager.host.calls.clear();
+
+        manager.handle_host_event(
+            &state,
+            a.id,
+            HostEvent::PermissionRequested {
+                request_id: 99,
+                kind: PermissionKind::Microphone,
+                origin: "https://example.com".into(),
+            },
+        );
+        assert_eq!(manager.drain_prompts().len(), 1);
+        assert_eq!(state.list_permission_prompts().len(), 1);
+
+        let resolved = manager.resolve_permission(&state, 99, true, true);
+        assert!(resolved.is_some());
+        assert_eq!(
+            state.read_config().services[0]
+                .permissions
+                .get(&PermissionKind::Microphone),
+            Some(&Decision::Allow)
+        );
+        assert!(
+            manager
+                .host
+                .calls
+                .contains(&HostCall::SetPermissionDecision(
+                    a.id,
+                    PermissionKind::Microphone,
+                    Some(Decision::Allow),
+                ))
+        );
+        assert!(
+            manager
+                .host
+                .calls
+                .contains(&HostCall::ResolvePermission(a.id, 99, true))
+        );
+
+        assert!(manager.reset_permissions(&state, a.id));
+        assert!(state.read_config().services[0].permissions.is_empty());
+        assert!(
+            manager
+                .host
+                .calls
+                .contains(&HostCall::SetPermissionDecision(
+                    a.id,
+                    PermissionKind::Microphone,
+                    None,
+                ))
+        );
+    }
+
+    #[test]
+    fn notifications_mute_dnd_and_click_routing_work() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let a = service(true);
+        let b = service(true);
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = vec![a.id, b.id];
+            cfg.workspaces.push(ws);
+            cfg.services.push(a.clone());
+            cfg.services.push(b.clone());
+            pingilot_core::config::save(&path, &cfg).expect("save");
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+        manager.activate(&state, a.id, no_sink());
+        manager.handle_host_event(&state, a.id, HostEvent::NavigationCompleted);
+        manager.preload(&state, b.id, no_sink());
+        manager.handle_host_event(&state, b.id, HostEvent::NavigationCompleted);
+        manager.host.calls.clear();
+
+        // Background service sends native notification -> shown & click activates b.
+        manager.handle_host_event(
+            &state,
+            b.id,
+            HostEvent::NotificationReceived {
+                notification_id: 42,
+                title: "Msg".into(),
+                body: "Hello".into(),
+                tag: Some("n42".into()),
+                silent: false,
+            },
+        );
+        let toasts = manager.drain_toasts();
+        assert_eq!(toasts.len(), 1);
+        let toast_id = toasts[0].0;
+        assert!(
+            manager
+                .host
+                .calls
+                .contains(&HostCall::ReportNotificationShown(b.id, 42))
+        );
+
+        let activated = manager.click_toast(&state, toast_id, no_sink());
+        assert_eq!(activated, Some(b.id));
+        assert_eq!(manager.active, Some(b.id));
+        assert!(
+            manager
+                .host
+                .calls
+                .contains(&HostCall::ReportNotificationClicked(b.id, 42))
+        );
+
+        // Muted service suppresses and closes native notification.
+        assert!(manager.set_notifications_enabled(
+            &state,
+            a.id,
+            NotificationPrefs {
+                enabled: false,
+                sound: true,
+                show_content: true,
+            },
+        ));
+        manager.handle_host_event(
+            &state,
+            a.id,
+            HostEvent::NotificationReceived {
+                notification_id: 43,
+                title: "Muted".into(),
+                body: "Ignored".into(),
+                tag: None,
+                silent: false,
+            },
+        );
+        assert!(manager.drain_toasts().is_empty());
+        assert!(
+            manager
+                .host
+                .calls
+                .contains(&HostCall::ReportNotificationClosed(a.id, 43))
+        );
+
+        // JS fallback notification + click dispatches notificationClick via execute_script.
+        manager.handle_host_event(
+            &state,
+            b.id,
+            HostEvent::WebMessageReceived {
+                message: r#"{"ch":"pingilot","v":1,"type":"notification","title":"JS","body":"From shim","tag":"js1","silent":false}"#.into(),
+            },
+        );
+        let js_toasts = manager.drain_toasts();
+        assert_eq!(js_toasts.len(), 1);
+        manager.click_toast(&state, js_toasts[0].0, no_sink());
+        assert!(manager.host.calls.iter().any(|c| match c {
+            HostCall::ExecuteScript(sid, code) => {
+                *sid == b.id && code.contains("notificationClick") && code.contains("js1")
+            }
+            _ => false,
+        }));
+    }
+
+    #[test]
+    fn audible_media_and_external_links_update_runtime_and_queue() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let a = service(true);
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = vec![a.id];
+            cfg.workspaces.push(ws);
+            cfg.services.push(a.clone());
+            pingilot_core::config::save(&path, &cfg).expect("save");
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+        manager.activate(&state, a.id, no_sink());
+
+        manager.handle_host_event(&state, a.id, HostEvent::AudibleChanged { audible: true });
+        manager.handle_host_event(
+            &state,
+            a.id,
+            HostEvent::WebMessageReceived {
+                message: r#"{"ch":"pingilot","v":1,"type":"media","capturing":true}"#.into(),
+            },
+        );
+        let rt = state.runtime(a.id);
+        assert!(rt.audible);
+        assert!(rt.capturing_media);
+
+        manager.handle_host_event(
+            &state,
+            a.id,
+            HostEvent::ExternalNavigationRequested {
+                uri: "https://external.example/docs".into(),
+            },
+        );
+        manager.handle_host_event(
+            &state,
+            a.id,
+            HostEvent::ExternalNavigationRequested {
+                uri: "javascript:alert(1)".into(),
+            },
+        );
+        assert_eq!(
+            manager.drain_external_urls(),
+            vec!["https://external.example/docs".to_string()]
+        );
     }
 }

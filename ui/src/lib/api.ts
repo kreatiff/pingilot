@@ -39,6 +39,9 @@ export interface ServiceSummary {
   unreadLabel: string;
   directCount: number;
   indirectCount: number;
+  notificationsEnabled: boolean;
+  audible: boolean;
+  capturingMedia: boolean;
 }
 
 export interface RecipeSummary {
@@ -58,6 +61,53 @@ export interface AddServiceInput {
   teamId?: string | null;
   customUrl?: string | null;
   notificationsEnabled?: boolean;
+}
+
+export interface DndSchedule {
+  startMinute: number;
+  endMinute: number;
+}
+
+export interface DndStatus {
+  enabled: boolean;
+  schedule: DndSchedule | null;
+}
+
+export interface NotificationPrefs {
+  enabled: boolean;
+  sound: boolean;
+  showContent: boolean;
+}
+
+export type PermissionKind =
+  | 'notifications'
+  | 'camera'
+  | 'microphone'
+  | 'geolocation'
+  | 'clipboard_read'
+  | 'other_sensors'
+  | 'autoplay'
+  | 'multiple_automatic_downloads'
+  | 'file_read_write'
+  | 'local_fonts'
+  | 'midi'
+  | 'window_management';
+
+export type PermissionDecision = 'allow' | 'deny';
+
+export interface ServiceSettings {
+  id: string;
+  name: string;
+  notifications: NotificationPrefs;
+  permissions: Partial<Record<PermissionKind, PermissionDecision>>;
+}
+
+export interface PermissionPrompt {
+  requestId: number;
+  serviceId: string;
+  serviceName: string;
+  kind: PermissionKind;
+  origin: string;
 }
 
 export async function listServices(): Promise<ServiceSummary[]> {
@@ -102,6 +152,53 @@ export async function setModalOpen(open: boolean): Promise<void> {
   }
 }
 
+export async function getDnd(): Promise<DndStatus> {
+  try {
+    return await invoke<DndStatus>('get_dnd');
+  } catch {
+    return { enabled: false, schedule: null };
+  }
+}
+
+export async function setDnd(enabled: boolean): Promise<DndStatus> {
+  return invoke<DndStatus>('set_dnd', { enabled });
+}
+
+export async function listPermissionPrompts(): Promise<PermissionPrompt[]> {
+  try {
+    return await invoke<PermissionPrompt[]>('list_permission_prompts');
+  } catch {
+    return [];
+  }
+}
+
+export async function respondPermissionPrompt(
+  requestId: number,
+  allow: boolean,
+  remember: boolean,
+): Promise<void> {
+  await invoke('respond_permission_prompt', { requestId, allow, remember });
+}
+
+export async function getServiceSettings(id: string): Promise<ServiceSettings> {
+  return invoke<ServiceSettings>('get_service_settings', { id });
+}
+
+export async function updateServiceNotifications(
+  id: string,
+  prefs: NotificationPrefs,
+): Promise<ServiceSummary> {
+  return invoke<ServiceSummary>('update_service_notifications', { id, prefs });
+}
+
+export async function resetServicePermissions(id: string): Promise<ServiceSettings> {
+  return invoke<ServiceSettings>('reset_service_permissions', { id });
+}
+
+export async function simulateToastClick(toastId: number): Promise<void> {
+  await invoke('simulate_toast_click', { toastId });
+}
+
 /** Resolves once all listeners are attached; call the returned function to
  * detach them (e.g. on component destroy). */
 export async function onServiceEvents(onChange: () => void): Promise<UnlistenFn> {
@@ -110,6 +207,18 @@ export async function onServiceEvents(onChange: () => void): Promise<UnlistenFn>
     listen('service-activated', onChange),
     listen('service-state-changed', onChange),
     listen('service-updated', onChange),
+  ]);
+  return () => unlisten.forEach((fn) => fn());
+}
+
+/** Subscribe to permission prompt and DND events pushed by Rust. */
+export async function onM3Events(
+  onPermissionPrompt: (prompt: PermissionPrompt) => void,
+  onDndChange: (dnd: DndStatus) => void,
+): Promise<UnlistenFn> {
+  const unlisten = await Promise.all([
+    listen<PermissionPrompt>('permission-requested', (event) => onPermissionPrompt(event.payload)),
+    listen<DndStatus>('dnd-changed', (event) => onDndChange(event.payload)),
   ]);
   return () => unlisten.forEach((fn) => fn());
 }

@@ -8,15 +8,32 @@
     activateService,
     setModalOpen,
     onServiceEvents,
+    onM3Events,
+    getDnd,
+    setDnd,
+    listPermissionPrompts,
+    respondPermissionPrompt,
+    getServiceSettings,
+    updateServiceNotifications,
+    resetServicePermissions,
     type AppInfo,
     type ServiceSummary,
     type RecipeSummary,
+    type DndStatus,
+    type PermissionPrompt,
+    type ServiceSettings,
     type UnlistenFn,
   } from './lib/api';
 
   let info = $state<AppInfo | null>(null);
   let services = $state<ServiceSummary[]>([]);
   let recipes = $state<RecipeSummary[]>([]);
+  let dnd = $state<DndStatus>({ enabled: false, schedule: null });
+  let permissionPrompts = $state<PermissionPrompt[]>([]);
+  let settingsService = $state<ServiceSettings | null>(null);
+  let rememberPermission = $state(false);
+  let modalError = $state<string | null>(null);
+
   let showAddForm = $state(false);
   let recipeSearch = $state('');
   let selectedRecipe = $state<RecipeSummary | 'custom' | null>(null);
@@ -25,7 +42,10 @@
   let newUrl = $state('');
   let newNotifications = $state(true);
   let addError = $state<string | null>(null);
+
   let unlisten: UnlistenFn | null = null;
+  let unlistenM3: UnlistenFn | null = null;
+  let modalOpenSent = false;
 
   const filteredRecipes = $derived(
     recipes.filter((r) => {
@@ -34,20 +54,54 @@
     }),
   );
 
+  const activeService = $derived(services.find((s) => s.active) ?? services[0] ?? null);
+  const currentPrompt = $derived(permissionPrompts[0] ?? null);
+
+  async function syncModalState() {
+    const want = showAddForm || settingsService !== null || permissionPrompts.length > 0;
+    if (want !== modalOpenSent) {
+      modalOpenSent = want;
+      await setModalOpen(want);
+    }
+  }
+
   async function refresh() {
     services = await listServices();
   }
 
   onMount(async () => {
-    const [loadedInfo, loadedRecipes] = await Promise.all([appInfo(), listRecipes()]);
+    const [loadedInfo, loadedRecipes, loadedDnd, loadedPrompts] = await Promise.all([
+      appInfo(),
+      listRecipes(),
+      getDnd(),
+      listPermissionPrompts(),
+    ]);
     info = loadedInfo;
     recipes = loadedRecipes;
+    dnd = loadedDnd;
+    permissionPrompts = loadedPrompts;
     await refresh();
+    await syncModalState();
+
     unlisten = await onServiceEvents(refresh);
+    unlistenM3 = await onM3Events(
+      async (prompt) => {
+        if (!permissionPrompts.some((p) => p.requestId === prompt.requestId)) {
+          permissionPrompts = [...permissionPrompts, prompt];
+          rememberPermission = false;
+          modalError = null;
+          await syncModalState();
+        }
+      },
+      (nextDnd) => {
+        dnd = nextDnd;
+      },
+    );
   });
 
   onDestroy(() => {
     unlisten?.();
+    unlistenM3?.();
   });
 
   function initial(name: string): string {
@@ -60,28 +114,36 @@
 
   // SPEC "UI shell": dimmed when Unloaded, a small moon when Suspended, a
   // warning mark when Crashed, greyed when Disabled.
-  function stateBadge(state: ServiceSummary['state']): string {
-    switch (state) {
+  function stateBadge(service: ServiceSummary): string {
+    switch (service.state) {
       case 'suspended':
         return '🌙';
       case 'crashed':
         return '⚠';
       default:
+        if (service.capturingMedia) return '🎙';
+        if (service.audible) return '🔊';
+        if (!service.notificationsEnabled) return '🔇';
         return '';
     }
+  }
+
+  function formatPermissionKind(kind: string): string {
+    return kind.replace(/_/g, ' ');
   }
 
   async function toggleAddForm(open: boolean) {
     showAddForm = open;
     addError = null;
     if (open) {
+      settingsService = null;
       recipeSearch = '';
       selectedRecipe = null;
       if (recipes.length === 0) {
         recipes = await listRecipes();
       }
     }
-    await setModalOpen(open);
+    await syncModalState();
   }
 
   function pickRecipe(choice: RecipeSummary | 'custom') {
@@ -97,10 +159,71 @@
     if (showAddForm) {
       showAddForm = false;
       addError = null;
-      await setModalOpen(false);
     }
+    if (settingsService !== null) {
+      settingsService = null;
+      modalError = null;
+    }
+    modalOpenSent = permissionPrompts.length > 0;
     await activateService(id);
     await refresh();
+    await syncModalState();
+  }
+
+  async function onToggleDnd() {
+    dnd = await setDnd(!dnd.enabled);
+  }
+
+  async function openServiceSettings(id: string) {
+    showAddForm = false;
+    modalError = null;
+    try {
+      settingsService = await getServiceSettings(id);
+      await syncModalState();
+    } catch (err) {
+      modalError = String(err);
+    }
+  }
+
+  async function closeServiceSettings() {
+    settingsService = null;
+    modalError = null;
+    await syncModalState();
+  }
+
+  async function saveServiceNotifications() {
+    if (!settingsService) return;
+    modalError = null;
+    try {
+      await updateServiceNotifications(settingsService.id, settingsService.notifications);
+      await refresh();
+    } catch (err) {
+      modalError = String(err);
+    }
+  }
+
+  async function onResetPermissions() {
+    if (!settingsService) return;
+    modalError = null;
+    try {
+      settingsService = await resetServicePermissions(settingsService.id);
+    } catch (err) {
+      modalError = String(err);
+    }
+  }
+
+  async function answerPermissionPrompt(allow: boolean) {
+    const prompt = currentPrompt;
+    if (!prompt) return;
+    modalError = null;
+    try {
+      await respondPermissionPrompt(prompt.requestId, allow, rememberPermission);
+      permissionPrompts = permissionPrompts.filter((p) => p.requestId !== prompt.requestId);
+      rememberPermission = false;
+      await syncModalState();
+    } catch (err) {
+      modalError = String(err);
+    }
   }
 
   async function onAddService(event: SubmitEvent) {
@@ -121,9 +244,11 @@
       newUrl = '';
       selectedRecipe = null;
       showAddForm = false;
+      modalOpenSent = permissionPrompts.length > 0;
       await setModalOpen(false);
       await activateService(id);
       await refresh();
+      await syncModalState();
     } catch (err) {
       addError = String(err);
     }
@@ -162,23 +287,134 @@
           {:else if service.indirectCount > 0}
             <span class="unread-dot" aria-hidden="true"></span>
           {/if}
-          {#if stateBadge(service.state)}
-            <span class="badge" aria-hidden="true">{stateBadge(service.state)}</span>
+          {#if stateBadge(service)}
+            <span class="badge" aria-hidden="true">{stateBadge(service)}</span>
           {/if}
         </button>
       {/each}
     </div>
-    <button
-      class="add"
-      type="button"
-      title="Add service"
-      onclick={() => toggleAddForm(!showAddForm)}
-    >
-      +
-    </button>
+    <div class="rail-footer">
+      <button
+        class="rail-btn"
+        class:dnd-active={dnd.enabled}
+        type="button"
+        data-testid="dnd-toggle"
+        title={dnd.enabled ? 'Do Not Disturb: On' : 'Do Not Disturb: Off'}
+        aria-pressed={dnd.enabled}
+        onclick={onToggleDnd}
+      >
+        {dnd.enabled ? '🔕' : '🔔'}
+      </button>
+      {#if activeService}
+        <button
+          class="rail-btn"
+          type="button"
+          data-testid="service-settings-btn"
+          title="Service settings"
+          onclick={() => openServiceSettings(activeService.id)}
+        >
+          ⚙
+        </button>
+      {/if}
+      <button
+        class="add"
+        type="button"
+        title="Add service"
+        onclick={() => toggleAddForm(!showAddForm)}
+      >
+        +
+      </button>
+    </div>
   </nav>
 
-  {#if showAddForm}
+  {#if currentPrompt}
+    <div class="add-dialog" data-testid="permission-dialog">
+      <div class="dialog-header">
+        <h2>Permission request</h2>
+      </div>
+      <p class="prompt-text">
+        <strong>{currentPrompt.serviceName}</strong> ({currentPrompt.origin}) asks to use
+        <strong>{formatPermissionKind(currentPrompt.kind)}</strong>.
+      </p>
+      <label class="checkbox-row">
+        <input type="checkbox" bind:checked={rememberPermission} />
+        <span>Remember this decision</span>
+      </label>
+      {#if modalError}
+        <p class="error">{modalError}</p>
+      {/if}
+      <div class="actions">
+        <button type="button" data-testid="perm-deny" onclick={() => answerPermissionPrompt(false)}>
+          Deny
+        </button>
+        <button type="button" data-testid="perm-allow" onclick={() => answerPermissionPrompt(true)}>
+          Allow
+        </button>
+      </div>
+    </div>
+  {:else if settingsService}
+    <div class="add-dialog" data-testid="service-settings-dialog">
+      <div class="dialog-header">
+        <h2>{settingsService.name} settings</h2>
+        <button type="button" class="ghost" onclick={closeServiceSettings}>Close</button>
+      </div>
+      <div class="settings-section">
+        <h3>Notifications</h3>
+        <label class="checkbox-row">
+          <input
+            type="checkbox"
+            bind:checked={settingsService.notifications.enabled}
+            onchange={saveServiceNotifications}
+          />
+          <span>Enable notifications</span>
+        </label>
+        <label class="checkbox-row">
+          <input
+            type="checkbox"
+            bind:checked={settingsService.notifications.sound}
+            onchange={saveServiceNotifications}
+          />
+          <span>Play sound</span>
+        </label>
+        <label class="checkbox-row">
+          <input
+            type="checkbox"
+            bind:checked={settingsService.notifications.showContent}
+            onchange={saveServiceNotifications}
+          />
+          <span>Show message content in toast</span>
+        </label>
+      </div>
+      <div class="settings-section">
+        <div class="dialog-header">
+          <h3>Permissions</h3>
+          <button
+            type="button"
+            data-testid="reset-permissions"
+            disabled={Object.keys(settingsService.permissions).length === 0}
+            onclick={onResetPermissions}
+          >
+            Reset permissions
+          </button>
+        </div>
+        {#if Object.keys(settingsService.permissions).length === 0}
+          <p class="meta">No saved permissions for this service.</p>
+        {:else}
+          <ul class="perm-list">
+            {#each Object.entries(settingsService.permissions) as [kind, decision] (kind)}
+              <li>
+                <span>{formatPermissionKind(kind)}</span>
+                <span class="perm-decision">{decision}</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+      {#if modalError}
+        <p class="error">{modalError}</p>
+      {/if}
+    </div>
+  {:else if showAddForm}
     <div class="add-dialog">
       {#if selectedRecipe === null}
         <div class="dialog-header">
@@ -349,6 +585,28 @@
     right: -4px;
     font-size: 11px;
   }
+  .rail-footer {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .rail-btn {
+    width: 36px;
+    height: 32px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 15px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    padding: 0;
+  }
+  .rail-btn.dnd-active {
+    border-color: var(--accent);
+  }
   .add {
     width: 40px;
     height: 40px;
@@ -371,6 +629,8 @@
   }
   .meta {
     font-size: 12px;
+    color: var(--muted);
+    margin: 0;
   }
   .add-dialog {
     align-self: start;
@@ -395,6 +655,51 @@
     margin: 0;
     font-size: 15px;
     color: var(--text);
+  }
+  .settings-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+  .settings-section h3 {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text);
+  }
+  .prompt-text {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text);
+    line-height: 1.4;
+  }
+  .checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text);
+  }
+  .perm-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+  }
+  .perm-list li {
+    display: flex;
+    justify-content: space-between;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: var(--rail-bg);
+  }
+  .perm-decision {
+    color: var(--muted);
+    text-transform: capitalize;
   }
   .search {
     font: inherit;
@@ -488,6 +793,10 @@
     background: var(--rail-bg);
     color: var(--text);
     cursor: pointer;
+  }
+  .add-dialog button:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
   .add-dialog button.ghost {
     border: none;

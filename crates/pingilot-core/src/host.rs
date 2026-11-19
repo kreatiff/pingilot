@@ -3,19 +3,50 @@
 //! SPEC: "Conventions and testing". `pingilot-win` implements [`WebviewHost`]
 //! on WebView2; tests use [`FakeHost`].
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::ServiceId;
+use crate::config::{Decision, LinkHandling, PermissionKind};
 
 /// Pushed from the host back to whoever created a webview: things WebView2
-/// itself decides (a navigation finished, a renderer died), not something
-/// the manager asked for. Delivered on the UI thread.
+/// itself decides (a navigation finished, a renderer died, a notification
+/// or permission arrived), not something the manager asked for. Delivered on
+/// the UI thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostEvent {
     NavigationCompleted,
     ProcessFailed,
-    WebMessageReceived { message: String },
-    DocumentTitleChanged { title: String },
+    WebMessageReceived {
+        message: String,
+    },
+    DocumentTitleChanged {
+        title: String,
+    },
+    NotificationReceived {
+        notification_id: u64,
+        title: String,
+        body: String,
+        tag: Option<String>,
+        silent: bool,
+    },
+    NotificationCloseRequested {
+        notification_id: u64,
+    },
+    PermissionRequested {
+        request_id: u64,
+        kind: PermissionKind,
+        origin: String,
+    },
+    NewWindowRequested {
+        target_url: String,
+    },
+    ExternalNavigationRequested {
+        uri: String,
+    },
+    AudibleChanged {
+        audible: bool,
+    },
 }
 
 /// `create`'s event callback. `Rc`, not `Arc`, and deliberately not `Send`:
@@ -47,6 +78,11 @@ pub struct WebviewSpec {
     pub zoom: f64,
     pub visible: bool,
     pub bounds: Rect,
+    pub notifications_enabled: bool,
+    pub permissions: BTreeMap<PermissionKind, Decision>,
+    pub links: LinkHandling,
+    pub internal_hosts: Vec<String>,
+    pub auth_popup_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -73,6 +109,50 @@ pub trait WebviewHost {
     fn reload(&mut self, id: ServiceId) -> Result<(), HostError>;
     fn execute_script(&mut self, id: ServiceId, js: &str) -> Result<(), HostError>;
     fn close(&mut self, id: ServiceId) -> Result<(), HostError>;
+    fn resolve_permission(
+        &mut self,
+        _id: ServiceId,
+        _request_id: u64,
+        _allow: bool,
+    ) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn set_permission_decision(
+        &mut self,
+        _id: ServiceId,
+        _kind: PermissionKind,
+        _decision: Option<Decision>,
+    ) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn set_notifications_enabled(
+        &mut self,
+        _id: ServiceId,
+        _enabled: bool,
+    ) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn report_notification_shown(
+        &mut self,
+        _id: ServiceId,
+        _notification_id: u64,
+    ) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn report_notification_clicked(
+        &mut self,
+        _id: ServiceId,
+        _notification_id: u64,
+    ) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn report_notification_closed(
+        &mut self,
+        _id: ServiceId,
+        _notification_id: u64,
+    ) -> Result<(), HostError> {
+        Ok(())
+    }
 }
 
 #[cfg(any(test, feature = "fake-host"))]
@@ -95,6 +175,12 @@ mod fake {
         Reload(ServiceId),
         ExecuteScript(ServiceId, String),
         Close(ServiceId),
+        ResolvePermission(ServiceId, u64, bool),
+        SetPermissionDecision(ServiceId, PermissionKind, Option<Decision>),
+        SetNotificationsEnabled(ServiceId, bool),
+        ReportNotificationShown(ServiceId, u64),
+        ReportNotificationClicked(ServiceId, u64),
+        ReportNotificationClosed(ServiceId, u64),
     }
 
     /// Records every call. `suspend_succeeds` controls what `try_suspend` returns.
@@ -198,6 +284,68 @@ mod fake {
             self.live.remove(&id);
             Ok(())
         }
+        fn resolve_permission(
+            &mut self,
+            id: ServiceId,
+            request_id: u64,
+            allow: bool,
+        ) -> Result<(), HostError> {
+            self.require(id)?;
+            self.calls
+                .push(HostCall::ResolvePermission(id, request_id, allow));
+            Ok(())
+        }
+        fn set_permission_decision(
+            &mut self,
+            id: ServiceId,
+            kind: PermissionKind,
+            decision: Option<Decision>,
+        ) -> Result<(), HostError> {
+            self.require(id)?;
+            self.calls
+                .push(HostCall::SetPermissionDecision(id, kind, decision));
+            Ok(())
+        }
+        fn set_notifications_enabled(
+            &mut self,
+            id: ServiceId,
+            enabled: bool,
+        ) -> Result<(), HostError> {
+            self.require(id)?;
+            self.calls
+                .push(HostCall::SetNotificationsEnabled(id, enabled));
+            Ok(())
+        }
+        fn report_notification_shown(
+            &mut self,
+            id: ServiceId,
+            notification_id: u64,
+        ) -> Result<(), HostError> {
+            self.require(id)?;
+            self.calls
+                .push(HostCall::ReportNotificationShown(id, notification_id));
+            Ok(())
+        }
+        fn report_notification_clicked(
+            &mut self,
+            id: ServiceId,
+            notification_id: u64,
+        ) -> Result<(), HostError> {
+            self.require(id)?;
+            self.calls
+                .push(HostCall::ReportNotificationClicked(id, notification_id));
+            Ok(())
+        }
+        fn report_notification_closed(
+            &mut self,
+            id: ServiceId,
+            notification_id: u64,
+        ) -> Result<(), HostError> {
+            self.require(id)?;
+            self.calls
+                .push(HostCall::ReportNotificationClosed(id, notification_id));
+            Ok(())
+        }
     }
 }
 
@@ -222,6 +370,11 @@ mod tests {
             zoom: 1.0,
             visible: true,
             bounds: Rect::default(),
+            notifications_enabled: true,
+            permissions: BTreeMap::new(),
+            links: LinkHandling::Default,
+            internal_hosts: vec![],
+            auth_popup_hosts: vec![],
         };
         let received = Rc::new(RefCell::new(Vec::new()));
         let recorder = received.clone();

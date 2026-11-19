@@ -14,14 +14,27 @@ use std::time::{Duration, Instant};
 
 use pingilot_core::ServiceId;
 use pingilot_core::badges::{Unread, parse_title, total as total_badges};
-use pingilot_core::config::{self, Config, LoadSource};
+use pingilot_core::config::{
+    self, Config, Decision, LoadSource, NotificationPrefs, PermissionKind,
+};
 use pingilot_core::lifecycle::Lifecycle;
+use serde::Serialize;
 
 use crate::recipes::RecipeCatalog;
 
 /// If no `badge` bridge message arrives within this window after
 /// `NavigationCompleted`, fall back to parsing `DocumentTitleChanged` (SPEC).
 pub const TITLE_FALLBACK_DELAY: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingPermissionPrompt {
+    pub request_id: u64,
+    pub service_id: ServiceId,
+    pub service_name: String,
+    pub kind: PermissionKind,
+    pub origin: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceRuntime {
@@ -32,6 +45,8 @@ pub struct ServiceRuntime {
     /// Once a recipe posts a `badge` message, title fallback stays off for good.
     pub has_recipe_badge: bool,
     pub navigated_at: Option<Instant>,
+    pub audible: bool,
+    pub capturing_media: bool,
 }
 
 impl ServiceRuntime {
@@ -43,6 +58,8 @@ impl ServiceRuntime {
             page_title: None,
             has_recipe_badge: false,
             navigated_at: None,
+            audible: false,
+            capturing_media: false,
         }
     }
 }
@@ -51,6 +68,7 @@ pub struct AppState {
     config_path: PathBuf,
     config: RwLock<Config>,
     runtime: RwLock<HashMap<ServiceId, ServiceRuntime>>,
+    pending_prompts: RwLock<Vec<PendingPermissionPrompt>>,
     /// The currently active service, kept here (not only in the
     /// UI-thread-only `ServiceManager`) so read-only commands like
     /// `list_services` can answer from any thread without a main-thread
@@ -108,6 +126,7 @@ impl AppState {
             config_path,
             config: RwLock::new(loaded.config),
             runtime: RwLock::new(runtime),
+            pending_prompts: RwLock::new(Vec::new()),
             active: RwLock::new(None),
             recipes,
         }
@@ -153,6 +172,8 @@ impl AppState {
         if matches!(state, Lifecycle::Unloaded | Lifecycle::Disabled) {
             entry.has_recipe_badge = false;
             entry.navigated_at = None;
+            entry.audible = false;
+            entry.capturing_media = false;
         }
         if state == Lifecycle::Disabled {
             entry.unread = Unread::ZERO;
@@ -263,6 +284,106 @@ impl AppState {
     pub fn set_active(&self, id: Option<ServiceId>) {
         *recover(self.active.write()) = id;
     }
+
+    pub fn set_audible(&self, id: ServiceId, audible: bool) -> bool {
+        let mut guard = recover(self.runtime.write());
+        let entry = guard
+            .entry(id)
+            .or_insert_with(|| ServiceRuntime::new(Lifecycle::Unloaded));
+        if entry.audible != audible {
+            entry.audible = audible;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_capturing_media(&self, id: ServiceId, capturing: bool) -> bool {
+        let mut guard = recover(self.runtime.write());
+        let entry = guard
+            .entry(id)
+            .or_insert_with(|| ServiceRuntime::new(Lifecycle::Unloaded));
+        if entry.capturing_media != capturing {
+            entry.capturing_media = capturing;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn push_permission_prompt(&self, prompt: PendingPermissionPrompt) {
+        let mut guard = recover(self.pending_prompts.write());
+        if !guard.iter().any(|p| p.request_id == prompt.request_id) {
+            guard.push(prompt);
+        }
+    }
+
+    pub fn take_permission_prompt(&self, request_id: u64) -> Option<PendingPermissionPrompt> {
+        let mut guard = recover(self.pending_prompts.write());
+        guard
+            .iter()
+            .position(|p| p.request_id == request_id)
+            .map(|idx| guard.remove(idx))
+    }
+
+    pub fn list_permission_prompts(&self) -> Vec<PendingPermissionPrompt> {
+        recover(self.pending_prompts.read()).clone()
+    }
+
+    pub fn remove_prompts_for_service(&self, id: ServiceId) -> Vec<PendingPermissionPrompt> {
+        let mut guard = recover(self.pending_prompts.write());
+        let mut removed = Vec::new();
+        let mut i = 0;
+        while i < guard.len() {
+            if guard[i].service_id == id {
+                removed.push(guard.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        removed
+    }
+
+    pub fn set_dnd_enabled(&self, enabled: bool) {
+        self.write_config(|cfg| {
+            cfg.settings.dnd.enabled = enabled;
+        });
+    }
+
+    pub fn set_service_notifications(&self, id: ServiceId, prefs: NotificationPrefs) -> bool {
+        self.write_config(|cfg| {
+            let Some(svc) = cfg.services.iter_mut().find(|s| s.id == id) else {
+                return false;
+            };
+            svc.notifications = prefs;
+            true
+        })
+    }
+
+    pub fn set_permission_decision(
+        &self,
+        id: ServiceId,
+        kind: PermissionKind,
+        decision: Decision,
+    ) -> bool {
+        self.write_config(|cfg| {
+            let Some(svc) = cfg.services.iter_mut().find(|s| s.id == id) else {
+                return false;
+            };
+            svc.permissions.insert(kind, decision);
+            true
+        })
+    }
+
+    pub fn reset_service_permissions(&self, id: ServiceId) -> bool {
+        self.write_config(|cfg| {
+            let Some(svc) = cfg.services.iter_mut().find(|s| s.id == id) else {
+                return false;
+            };
+            svc.permissions.clear();
+            true
+        })
+    }
 }
 
 /// `RwLock` only poisons if a holder panics mid-access; recovering the
@@ -311,5 +432,54 @@ mod tests {
 
         let reloaded = AppState::load(path);
         assert_eq!(reloaded.read_config().services[0].id, id);
+    }
+
+    #[test]
+    fn runtime_media_audio_and_permissions_work() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let state = AppState::load(path.clone());
+        let id = uuid::Uuid::now_v7();
+        state.write_config(|c| {
+            let mut svc = ServiceConfig::new("custom", "Meet", "https://meet.example");
+            svc.id = id;
+            c.services.push(svc);
+        });
+
+        assert!(state.set_audible(id, true));
+        assert!(!state.set_audible(id, true));
+        assert!(state.set_capturing_media(id, true));
+        assert!(state.runtime(id).audible);
+        assert!(state.runtime(id).capturing_media);
+
+        state.set_lifecycle(id, Lifecycle::Unloaded);
+        assert!(!state.runtime(id).audible);
+        assert!(!state.runtime(id).capturing_media);
+
+        state.set_dnd_enabled(true);
+        assert!(state.read_config().settings.dnd.enabled);
+        assert!(state.set_permission_decision(id, PermissionKind::Microphone, Decision::Allow));
+        assert_eq!(
+            state.read_config().services[0]
+                .permissions
+                .get(&PermissionKind::Microphone),
+            Some(&Decision::Allow)
+        );
+        assert!(state.reset_service_permissions(id));
+        assert!(state.read_config().services[0].permissions.is_empty());
+
+        state.push_permission_prompt(PendingPermissionPrompt {
+            request_id: 7,
+            service_id: id,
+            service_name: "Meet".into(),
+            kind: PermissionKind::Camera,
+            origin: "https://meet.example".into(),
+        });
+        assert_eq!(state.list_permission_prompts().len(), 1);
+        assert_eq!(
+            state.take_permission_prompt(7).map(|p| p.request_id),
+            Some(7)
+        );
+        assert!(state.list_permission_prompts().is_empty());
     }
 }

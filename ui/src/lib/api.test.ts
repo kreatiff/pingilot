@@ -16,10 +16,19 @@ import {
   addCustomService,
   addService,
   appInfo,
+  getDnd,
+  getServiceSettings,
+  listPermissionPrompts,
   listRecipes,
   listServices,
+  onM3Events,
   onServiceEvents,
+  resetServicePermissions,
+  respondPermissionPrompt,
+  setDnd,
   setModalOpen,
+  simulateToastClick,
+  updateServiceNotifications,
 } from './api';
 
 describe('ui api wrappers', () => {
@@ -45,6 +54,9 @@ describe('ui api wrappers', () => {
         unreadLabel: '3',
         directCount: 3,
         indirectCount: 0,
+        notificationsEnabled: true,
+        audible: false,
+        capturingMedia: false,
       },
     ];
     invokeMock.mockResolvedValueOnce(sample);
@@ -108,7 +120,63 @@ describe('ui api wrappers', () => {
     await expect(setModalOpen(false)).resolves.toBeUndefined();
   });
 
-  it('onServiceEvents subscribes to all four service events and detaches all on unlisten', async () => {
+  it('M3 DND, permission, and service settings wrappers invoke expected commands', async () => {
+    invokeMock.mockResolvedValueOnce({ enabled: true, schedule: null });
+    expect(await getDnd()).toEqual({ enabled: true, schedule: null });
+    expect(invokeMock).toHaveBeenCalledWith('get_dnd');
+
+    invokeMock.mockResolvedValueOnce({ enabled: false, schedule: null });
+    expect(await setDnd(false)).toEqual({ enabled: false, schedule: null });
+    expect(invokeMock).toHaveBeenCalledWith('set_dnd', { enabled: false });
+
+    const prompts = [
+      {
+        requestId: 5,
+        serviceId: 'svc-1',
+        serviceName: 'Meet',
+        kind: 'microphone',
+        origin: 'https://meet.example',
+      },
+    ];
+    invokeMock.mockResolvedValueOnce(prompts);
+    expect(await listPermissionPrompts()).toEqual(prompts);
+    expect(invokeMock).toHaveBeenCalledWith('list_permission_prompts');
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await respondPermissionPrompt(5, true, true);
+    expect(invokeMock).toHaveBeenCalledWith('respond_permission_prompt', {
+      requestId: 5,
+      allow: true,
+      remember: true,
+    });
+
+    const settings = {
+      id: 'svc-1',
+      name: 'Meet',
+      notifications: { enabled: true, sound: false, showContent: true },
+      permissions: { microphone: 'allow' },
+    };
+    invokeMock.mockResolvedValueOnce(settings);
+    expect(await getServiceSettings('svc-1')).toEqual(settings);
+    expect(invokeMock).toHaveBeenCalledWith('get_service_settings', { id: 'svc-1' });
+
+    invokeMock.mockResolvedValueOnce({ id: 'svc-1' });
+    await updateServiceNotifications('svc-1', settings.notifications);
+    expect(invokeMock).toHaveBeenCalledWith('update_service_notifications', {
+      id: 'svc-1',
+      prefs: settings.notifications,
+    });
+
+    invokeMock.mockResolvedValueOnce({ ...settings, permissions: {} });
+    await resetServicePermissions('svc-1');
+    expect(invokeMock).toHaveBeenCalledWith('reset_service_permissions', { id: 'svc-1' });
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await simulateToastClick(42);
+    expect(invokeMock).toHaveBeenCalledWith('simulate_toast_click', { toastId: 42 });
+  });
+
+  it('onServiceEvents and onM3Events subscribe and detach cleanly', async () => {
     const u1 = vi.fn();
     const u2 = vi.fn();
     const u3 = vi.fn();
@@ -132,5 +200,18 @@ describe('ui api wrappers', () => {
     expect(u2).toHaveBeenCalledOnce();
     expect(u3).toHaveBeenCalledOnce();
     expect(u4).toHaveBeenCalledOnce();
+
+    listenMock.mockReset();
+    const pUn = vi.fn();
+    const dUn = vi.fn();
+    listenMock.mockResolvedValueOnce(pUn).mockResolvedValueOnce(dUn);
+    const onPrompt = vi.fn();
+    const onDnd = vi.fn();
+    const unM3 = await onM3Events(onPrompt, onDnd);
+    expect(listenMock).toHaveBeenNthCalledWith(1, 'permission-requested', expect.any(Function));
+    expect(listenMock).toHaveBeenNthCalledWith(2, 'dnd-changed', expect.any(Function));
+    unM3();
+    expect(pUn).toHaveBeenCalledOnce();
+    expect(dUn).toHaveBeenCalledOnce();
   });
 });

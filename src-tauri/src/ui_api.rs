@@ -6,14 +6,18 @@
 //! `AppHandle::run_on_main_thread`, since the real `ServiceManager` lives in
 //! a thread-local there (it isn't `Send`; see `services::manager::runtime`).
 
+use std::collections::BTreeMap;
+
 use pingilot_core::ServiceId;
 use pingilot_core::badges::sidebar_label;
-use pingilot_core::config::{ResourcePolicy, ServiceConfig, Workspace};
+use pingilot_core::config::{
+    Decision, Dnd, NotificationPrefs, PermissionKind, ResourcePolicy, ServiceConfig, Workspace,
+};
 use pingilot_core::lifecycle::Lifecycle;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
-use crate::state::AppState;
+use crate::state::{AppState, PendingPermissionPrompt};
 
 #[derive(Debug, Serialize)]
 pub struct AppInfo {
@@ -41,6 +45,72 @@ pub struct ServiceSummary {
     pub unread_label: String,
     pub direct_count: u32,
     pub indirect_count: u32,
+    pub notifications_enabled: bool,
+    pub audible: bool,
+    pub capturing_media: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DndScheduleDto {
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DndDto {
+    pub enabled: bool,
+    pub schedule: Option<DndScheduleDto>,
+}
+
+impl From<Dnd> for DndDto {
+    fn from(dnd: Dnd) -> Self {
+        Self {
+            enabled: dnd.enabled,
+            schedule: dnd.schedule.map(|s| DndScheduleDto {
+                start_minute: s.start_minute,
+                end_minute: s.end_minute,
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationPrefsDto {
+    pub enabled: bool,
+    pub sound: bool,
+    pub show_content: bool,
+}
+
+impl From<NotificationPrefs> for NotificationPrefsDto {
+    fn from(prefs: NotificationPrefs) -> Self {
+        Self {
+            enabled: prefs.enabled,
+            sound: prefs.sound,
+            show_content: prefs.show_content,
+        }
+    }
+}
+
+impl From<NotificationPrefsDto> for NotificationPrefs {
+    fn from(dto: NotificationPrefsDto) -> Self {
+        Self {
+            enabled: dto.enabled,
+            sound: dto.sound,
+            show_content: dto.show_content,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceSettingsDto {
+    pub id: ServiceId,
+    pub name: String,
+    pub notifications: NotificationPrefsDto,
+    pub permissions: BTreeMap<PermissionKind, Decision>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +183,9 @@ fn summarize_service(
         unread_label: sidebar_label(visible),
         direct_count: visible.direct,
         indirect_count: visible.indirect,
+        notifications_enabled: svc.notifications.enabled,
+        audible: rt.audible,
+        capturing_media: rt.capturing_media,
     }
 }
 
@@ -306,5 +379,189 @@ pub async fn set_modal_open(app: AppHandle, open: bool) -> Result<(), String> {
     {
         let _ = (app, open);
         Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn get_dnd(state: State<'_, AppState>) -> DndDto {
+    state.read_config().settings.dnd.into()
+}
+
+#[tauri::command]
+pub fn set_dnd(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> DndDto {
+    state.set_dnd_enabled(enabled);
+    let dto: DndDto = state.read_config().settings.dnd.into();
+    let _ = app.emit("dnd-changed", dto);
+    dto
+}
+
+#[tauri::command]
+pub fn list_permission_prompts(state: State<'_, AppState>) -> Vec<PendingPermissionPrompt> {
+    state.list_permission_prompts()
+}
+
+#[tauri::command]
+pub async fn respond_permission_prompt(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request_id: u64,
+    allow: bool,
+    remember: bool,
+) -> Result<(), String> {
+    let prompt = state
+        .take_permission_prompt(request_id)
+        .ok_or_else(|| format!("unknown permission request: {request_id}"))?;
+    if remember {
+        let decision = if allow {
+            Decision::Allow
+        } else {
+            Decision::Deny
+        };
+        state.set_permission_decision(prompt.service_id, prompt.kind, decision);
+    }
+    #[cfg(windows)]
+    {
+        let for_main = app.clone();
+        app.run_on_main_thread(move || {
+            crate::services::manager::runtime::finish_permission_request(
+                &for_main, prompt, allow, remember,
+            );
+        })
+        .map_err(|err| err.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, prompt, allow, remember);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn get_service_settings(
+    state: State<'_, AppState>,
+    id: ServiceId,
+) -> Result<ServiceSettingsDto, String> {
+    let cfg = state.read_config();
+    let svc = cfg
+        .services
+        .iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| format!("unknown service: {id}"))?;
+    Ok(ServiceSettingsDto {
+        id: svc.id,
+        name: svc.name.clone(),
+        notifications: svc.notifications.into(),
+        permissions: svc.permissions.clone(),
+    })
+}
+
+#[tauri::command]
+pub async fn update_service_notifications(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: ServiceId,
+    prefs: NotificationPrefsDto,
+) -> Result<ServiceSummary, String> {
+    let core_prefs: NotificationPrefs = prefs.into();
+    if !state.set_service_notifications(id, core_prefs) {
+        return Err(format!("unknown service: {id}"));
+    }
+    let summary = {
+        let cfg = state.read_config();
+        let active = state.active();
+        cfg.services
+            .iter()
+            .find(|s| s.id == id)
+            .map(|svc| summarize_service(&state, svc, active))
+            .ok_or_else(|| format!("unknown service: {id}"))?
+    };
+    let _ = app.emit("service-state-changed", id);
+    #[cfg(windows)]
+    {
+        let for_main = app.clone();
+        app.run_on_main_thread(move || {
+            crate::services::manager::runtime::sync_notifications_enabled(
+                &for_main,
+                id,
+                core_prefs.enabled,
+            );
+        })
+        .map_err(|err| err.to_string())?;
+    }
+    Ok(summary)
+}
+
+#[tauri::command]
+pub async fn reset_service_permissions(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: ServiceId,
+) -> Result<ServiceSettingsDto, String> {
+    let (name, notifications, stored_keys) = {
+        let cfg = state.read_config();
+        let svc = cfg
+            .services
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| format!("unknown service: {id}"))?;
+        (
+            svc.name.clone(),
+            svc.notifications.into(),
+            svc.permissions.keys().copied().collect::<Vec<_>>(),
+        )
+    };
+    state.reset_service_permissions(id);
+    let removed_prompts = state.remove_prompts_for_service(id);
+    #[cfg(windows)]
+    {
+        let for_main = app.clone();
+        app.run_on_main_thread(move || {
+            crate::services::manager::runtime::sync_permissions_reset(
+                &for_main,
+                id,
+                stored_keys,
+                removed_prompts,
+            );
+        })
+        .map_err(|err| err.to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, stored_keys, removed_prompts);
+    }
+    Ok(ServiceSettingsDto {
+        id,
+        name,
+        notifications,
+        permissions: BTreeMap::new(),
+    })
+}
+
+#[tauri::command]
+pub async fn simulate_toast_click(app: AppHandle, toast_id: u64) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let for_main = app.clone();
+        app.run_on_main_thread(move || {
+            let res = crate::services::manager::runtime::click_toast(&for_main, toast_id)
+                .map_err(str::to_string);
+            if res.is_ok() {
+                crate::app::focus_main(&for_main);
+            }
+            let _ = tx.send(res);
+        })
+        .map_err(|err| err.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            rx.recv()
+                .map_err(|_| "main thread dropped toast click".to_string())?
+        })
+        .await
+        .map_err(|err| err.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, toast_id);
+        Err("toasts are Windows-only".into())
     }
 }

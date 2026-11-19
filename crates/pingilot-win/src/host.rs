@@ -22,41 +22,77 @@
 //! the right place within the main window, so the controller's `Bounds`
 //! inside *that* window is always zero-based (`{0, 0, width, height}`).
 
-use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 
 use pingilot_core::ServiceId;
+use pingilot_core::config::{Decision, LinkHandling, PermissionKind};
 use pingilot_core::host::{HostError, HostEvent, HostEventSink, Rect, WebviewHost, WebviewSpec};
+use pingilot_core::navigation::{
+    NewWindowAction, PermissionResolution, TopLevelNavAction, classify_new_window,
+    classify_top_level_navigation, resolve_permission as eval_permission,
+};
 use tracing::warn;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Environment10, ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Settings2,
-    ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2WebResourceRequestedEventArgs,
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
+    COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
+    COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+    COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+    COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
+    COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+    COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
+    COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
+    COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2, ICoreWebView2_8, ICoreWebView2_24,
+    ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2Environment10,
+    ICoreWebView2NavigationStartingEventArgs, ICoreWebView2NewWindowRequestedEventArgs,
+    ICoreWebView2Notification, ICoreWebView2NotificationReceivedEventArgs,
+    ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs3,
+    ICoreWebView2Settings2, ICoreWebView2WebMessageReceivedEventArgs,
+    ICoreWebView2WebResourceRequestedEventArgs,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CreateCoreWebView2ControllerCompletedHandler, DocumentTitleChangedEventHandler,
-    ExecuteScriptCompletedHandler, NavigationCompletedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, TrySuspendCompletedHandler,
-    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
+    ExecuteScriptCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, NotificationCloseRequestedEventHandler,
+    NotificationReceivedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    TrySuspendCompletedHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOP, MoveWindow,
-    RegisterClassExW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-    ShowWindow, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_VISIBLE,
+    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    GetClientRect, HWND_TOP, IsWindow, MoveWindow, RegisterClassExW, SW_HIDE, SW_SHOWNA,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow, WM_DESTROY, WM_SIZE,
+    WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
-use windows::core::{HSTRING, Interface, PCWSTR};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR};
 
 const WINDOW_CLASS: windows::core::PCWSTR = windows::core::w!("PingilotServiceHost");
+const POPUP_WINDOW_CLASS: windows::core::PCWSTR = windows::core::w!("PingilotPopupHost");
+
+thread_local! {
+    static POPUPS: RefCell<HashMap<isize, ICoreWebView2Controller>> = RefCell::new(HashMap::new());
+}
 
 fn platform_err(err: windows::core::Error) -> HostError {
     HostError::Platform(err.message())
+}
+
+struct LivePermissionState {
+    notifications_enabled: bool,
+    permissions: BTreeMap<PermissionKind, Decision>,
+}
+
+struct PendingPermission {
+    args: ICoreWebView2PermissionRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
 }
 
 struct ServiceEntry {
@@ -65,6 +101,9 @@ struct ServiceEntry {
     visible: bool,
     memory_low: bool,
     controller: Option<ICoreWebView2Controller>,
+    perm_state: Rc<RefCell<LivePermissionState>>,
+    pending_permissions: Rc<RefCell<HashMap<u64, PendingPermission>>>,
+    notifications: Rc<RefCell<HashMap<u64, ICoreWebView2Notification>>>,
 }
 
 /// Real `WebviewHost`: owns the shared environment and one child window per
@@ -77,6 +116,7 @@ pub struct Host {
     environment: ICoreWebView2Environment10,
     main_hwnd: HWND,
     scale_factor: Rc<RefCell<f64>>,
+    next_id: Rc<Cell<u64>>,
     services: Rc<RefCell<HashMap<ServiceId, ServiceEntry>>>,
 }
 
@@ -100,6 +140,7 @@ impl Host {
             environment,
             main_hwnd: HWND(main_hwnd as *mut _),
             scale_factor: Rc::new(RefCell::new(scale_factor)),
+            next_id: Rc::new(Cell::new(0)),
             services: Rc::new(RefCell::new(HashMap::new())),
         })
     }
@@ -129,6 +170,13 @@ impl WebviewHost for Host {
         let hwnd =
             create_child_window(self.main_hwnd, physical, spec.visible).map_err(platform_err)?;
 
+        let perm_state = Rc::new(RefCell::new(LivePermissionState {
+            notifications_enabled: spec.notifications_enabled,
+            permissions: spec.permissions.clone(),
+        }));
+        let pending_permissions = Rc::new(RefCell::new(HashMap::new()));
+        let notifications = Rc::new(RefCell::new(HashMap::new()));
+
         // Register the entry before async controller creation completes so
         // intervening `set_bounds`, `set_visible`, `set_memory_low`, or
         // `close` calls update it rather than failing with `NotFound`.
@@ -140,6 +188,9 @@ impl WebviewHost for Host {
                 visible: spec.visible,
                 memory_low: false,
                 controller: None,
+                perm_state: perm_state.clone(),
+                pending_permissions: pending_permissions.clone(),
+                notifications: notifications.clone(),
             },
         );
 
@@ -148,9 +199,18 @@ impl WebviewHost for Host {
         let params = NewController {
             id,
             url: spec.url.clone(),
+            profile_name: spec.profile_name.clone(),
             zoom: spec.zoom,
             user_agent: spec.user_agent.clone(),
             init_scripts: spec.init_scripts.clone().into(),
+            links: spec.links,
+            internal_hosts: spec.internal_hosts.clone(),
+            auth_popup_hosts: spec.auth_popup_hosts.clone(),
+            environment: self.environment.clone(),
+            next_id: self.next_id.clone(),
+            perm_state,
+            pending_permissions,
+            notifications,
         };
 
         let create_result: windows::core::Result<()> = (|| {
@@ -323,16 +383,117 @@ impl WebviewHost for Host {
             .borrow_mut()
             .remove(&id)
             .ok_or(HostError::NotFound)?;
-        // SAFETY: `entry.controller`/`entry.hwnd` are this service's own,
-        // not shared; closing the controller before destroying its parent
-        // window matches WebView2's documented teardown order.
+        // SAFETY: `entry.controller`/`entry.hwnd` and any pending deferrals are
+        // this service's own; complete pending permission deferrals before
+        // closing the controller and destroying its child window.
         unsafe {
+            for (_, pending) in entry.pending_permissions.borrow_mut().drain() {
+                let _ = pending.args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                let _ = pending.deferral.Complete();
+            }
+            entry.notifications.borrow_mut().clear();
             if let Some(controller) = entry.controller {
                 let _ = controller.Close();
             }
             let _ = DestroyWindow(entry.hwnd);
         }
         Ok(())
+    }
+
+    fn resolve_permission(
+        &mut self,
+        id: ServiceId,
+        request_id: u64,
+        allow: bool,
+    ) -> Result<(), HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let pending = entry
+            .pending_permissions
+            .borrow_mut()
+            .remove(&request_id)
+            .ok_or(HostError::NotFound)?;
+        // SAFETY: `pending.args` and `pending.deferral` are live COM objects
+        // captured from `PermissionRequested` on this same UI thread.
+        unsafe {
+            let state = if allow {
+                COREWEBVIEW2_PERMISSION_STATE_ALLOW
+            } else {
+                COREWEBVIEW2_PERMISSION_STATE_DENY
+            };
+            pending.args.SetState(state).map_err(platform_err)?;
+            pending.deferral.Complete().map_err(platform_err)
+        }
+    }
+
+    fn set_permission_decision(
+        &mut self,
+        id: ServiceId,
+        kind: PermissionKind,
+        decision: Option<Decision>,
+    ) -> Result<(), HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let mut state = entry.perm_state.borrow_mut();
+        match decision {
+            Some(d) => {
+                state.permissions.insert(kind, d);
+            }
+            None => {
+                state.permissions.remove(&kind);
+            }
+        }
+        Ok(())
+    }
+
+    fn set_notifications_enabled(&mut self, id: ServiceId, enabled: bool) -> Result<(), HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        entry.perm_state.borrow_mut().notifications_enabled = enabled;
+        Ok(())
+    }
+
+    fn report_notification_shown(
+        &mut self,
+        id: ServiceId,
+        notification_id: u64,
+    ) -> Result<(), HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let notifs = entry.notifications.borrow();
+        let Some(notif) = notifs.get(&notification_id) else {
+            return Ok(());
+        };
+        // SAFETY: `notif` is a live `ICoreWebView2Notification` on the UI thread.
+        unsafe { notif.ReportShown() }.map_err(platform_err)
+    }
+
+    fn report_notification_clicked(
+        &mut self,
+        id: ServiceId,
+        notification_id: u64,
+    ) -> Result<(), HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let Some(notif) = entry.notifications.borrow_mut().remove(&notification_id) else {
+            return Ok(());
+        };
+        // SAFETY: `notif` is a live `ICoreWebView2Notification` on the UI thread.
+        unsafe { notif.ReportClicked() }.map_err(platform_err)
+    }
+
+    fn report_notification_closed(
+        &mut self,
+        id: ServiceId,
+        notification_id: u64,
+    ) -> Result<(), HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let Some(notif) = entry.notifications.borrow_mut().remove(&notification_id) else {
+            return Ok(());
+        };
+        // SAFETY: `notif` is a live `ICoreWebView2Notification` on the UI thread.
+        unsafe { notif.ReportClosed() }.map_err(platform_err)
     }
 }
 
@@ -368,9 +529,18 @@ fn set_controller_memory_low(
 struct NewController {
     id: ServiceId,
     url: String,
+    profile_name: String,
     zoom: f64,
     user_agent: Option<String>,
     init_scripts: VecDeque<String>,
+    links: LinkHandling,
+    internal_hosts: Vec<String>,
+    auth_popup_hosts: Vec<String>,
+    environment: ICoreWebView2Environment10,
+    next_id: Rc<Cell<u64>>,
+    perm_state: Rc<RefCell<LivePermissionState>>,
+    pending_permissions: Rc<RefCell<HashMap<u64, PendingPermission>>>,
+    notifications: Rc<RefCell<HashMap<u64, ICoreWebView2Notification>>>,
 }
 
 struct ControllerState {
@@ -378,6 +548,16 @@ struct ControllerState {
     visible: bool,
     memory_low: bool,
     scale: f64,
+}
+
+#[derive(Clone)]
+struct PermissionCtx {
+    id: ServiceId,
+    service_origin: Result<url::Origin, url::ParseError>,
+    next_id: Rc<Cell<u64>>,
+    perm_state: Rc<RefCell<LivePermissionState>>,
+    pending_permissions: Rc<RefCell<HashMap<u64, PendingPermission>>>,
+    on_event: HostEventSink,
 }
 
 /// Runs once, right after WebView2 hands back a freshly created controller:
@@ -394,54 +574,29 @@ fn setup_new_controller(
     let NewController {
         id,
         url,
+        profile_name,
         zoom,
         user_agent,
-        init_scripts,
+        mut init_scripts,
+        links,
+        internal_hosts,
+        auth_popup_hosts,
+        environment,
+        next_id,
+        perm_state,
+        pending_permissions,
+        notifications,
     } = params;
 
-    // Grant only Notifications, and only to this service's own origin;
-    // everything else is left at Default (SPEC "Permissions..." — full
-    // per-service prompts/"Remember" land in M3). Fixed in the M0 security
-    // review after an earlier draft granted every kind. Built outside the
-    // `unsafe` block below so its own inner `unsafe` (for the COM calls on
-    // `args`) isn't flagged as redundantly nested under it.
-    //
-    // Compares *parsed* origins (scheme + host + port), not strings: an
-    // earlier version checked `service_url.starts_with(requester_origin)`,
-    // which a requester origin that happens to be a textual prefix of the
-    // service's URL (not actually the same origin) could satisfy — a
-    // security review on the M0 spike this carried forward from flagged
-    // exactly that pattern.
-    let service_origin = url::Url::parse(&url).map(|u| u.origin());
-    let permission_handler = PermissionRequestedEventHandler::create(Box::new(
-        move |_sender, args: Option<ICoreWebView2PermissionRequestedEventArgs>| {
-            if let Some(args) = args {
-                // SAFETY: `args` is the live event-args COM object handed
-                // to us for the duration of this call.
-                unsafe {
-                    let mut kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
-                    args.PermissionKind(&mut kind)?;
-                    let mut uri = windows::core::PWSTR::null();
-                    args.Uri(&mut uri)?;
-                    let requester_origin = uri
-                        .to_string()
-                        .ok()
-                        .and_then(|s| url::Url::parse(&s).ok())
-                        .map(|u| u.origin());
-                    let same_origin = matches!(
-                        (&service_origin, &requester_origin),
-                        (Ok(a), Some(b)) if a == b
-                    );
-                    if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS && same_origin {
-                        args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
-                    } else {
-                        args.SetState(COREWEBVIEW2_PERMISSION_STATE_DEFAULT)?;
-                    }
-                }
-            }
-            Ok(())
-        },
-    ));
+    let perm_ctx = PermissionCtx {
+        id,
+        service_origin: url::Url::parse(&url).map(|u| u.origin()),
+        next_id: next_id.clone(),
+        perm_state,
+        pending_permissions,
+        on_event: on_event.clone(),
+    };
+    let permission_handler = make_permission_handler(perm_ctx.clone());
 
     apply_bounds_optional(hwnd, Some(controller), state.bounds, state.scale);
     set_hwnd_visible(hwnd, state.visible);
@@ -496,6 +651,45 @@ fn setup_new_controller(
         let title_handler = make_title_handler(id, on_event.clone());
         webview.add_DocumentTitleChanged(&title_handler, &mut token)?;
 
+        let nav_start_handler = make_nav_starting_handler(id, on_event.clone());
+        webview.add_NavigationStarting(&nav_start_handler, &mut token)?;
+
+        let new_window_handler = make_new_window_handler(NewWindowCtx {
+            id,
+            service_url: url.clone(),
+            profile_name,
+            links,
+            internal_hosts,
+            auth_popup_hosts,
+            environment,
+            perm_ctx,
+            on_event: on_event.clone(),
+        });
+        webview.add_NewWindowRequested(&new_window_handler, &mut token)?;
+
+        if let Ok(webview8) = webview.cast::<ICoreWebView2_8>() {
+            let audio_handler = make_audio_handler(id, on_event.clone());
+            let _ = webview8.add_IsDocumentPlayingAudioChanged(&audio_handler, &mut token);
+        }
+
+        if let Ok(webview24) = webview.cast::<ICoreWebView2_24>() {
+            let notif_handler = make_notification_handler(id, next_id, notifications, on_event);
+            if let Err(err) = webview24.add_NotificationReceived(&notif_handler, &mut token) {
+                warn!(
+                    ?id,
+                    ?err,
+                    "WebviewHost: add_NotificationReceived failed; using JS fallback"
+                );
+                init_scripts.push_front("window.__pingilotUseJsNotifications = true;".into());
+            }
+        } else {
+            warn!(
+                ?id,
+                "WebviewHost: ICoreWebView2_24 unavailable; using JS notification fallback"
+            );
+            init_scripts.push_front("window.__pingilotUseJsNotifications = true;".into());
+        }
+
         add_scripts_then_navigate(webview, init_scripts, HSTRING::from(url.as_str()));
     }
     if state.memory_low {
@@ -507,6 +701,471 @@ fn setup_new_controller(
         "WebviewHost: controller ready"
     );
     Ok(())
+}
+
+fn make_audio_handler(
+    id: ServiceId,
+    on_event: HostEventSink,
+) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2IsDocumentPlayingAudioChangedEventHandler
+{
+    IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |sender, _args| {
+        if let Some(wv) = sender
+            && let Ok(wv8) = wv.cast::<ICoreWebView2_8>()
+        {
+            // SAFETY: `wv8` is a live `ICoreWebView2_8` on the UI thread.
+            unsafe {
+                let mut playing = BOOL(0);
+                if wv8.IsDocumentPlayingAudio(&mut playing).is_ok() {
+                    on_event(
+                        id,
+                        HostEvent::AudibleChanged {
+                            audible: playing.as_bool(),
+                        },
+                    );
+                }
+            }
+        }
+        Ok(())
+    }))
+}
+
+fn map_permission_kind(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<PermissionKind> {
+    if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
+        Some(PermissionKind::Notifications)
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
+        Some(PermissionKind::Camera)
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+        Some(PermissionKind::Microphone)
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
+        Some(PermissionKind::Geolocation)
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
+        Some(PermissionKind::ClipboardRead)
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS {
+        Some(PermissionKind::OtherSensors)
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY {
+        Some(PermissionKind::Autoplay)
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS {
+        Some(PermissionKind::MultipleAutomaticDownloads)
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE {
+        Some(PermissionKind::FileReadWrite)
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS {
+        Some(PermissionKind::LocalFonts)
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES {
+        Some(PermissionKind::Midi)
+    } else if kind == COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT {
+        Some(PermissionKind::WindowManagement)
+    } else {
+        None
+    }
+}
+
+fn make_permission_handler(
+    ctx: PermissionCtx,
+) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2PermissionRequestedEventHandler {
+    PermissionRequestedEventHandler::create(Box::new(
+        move |_sender, args: Option<ICoreWebView2PermissionRequestedEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            // SAFETY: `args` is the live event-args COM object handed to us for this call.
+            unsafe {
+                if let Ok(args3) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                    let _ = args3.SetSavesInProfile(false);
+                }
+                let mut raw_kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+                args.PermissionKind(&mut raw_kind)?;
+                let mut uri_raw = windows::core::PWSTR::null();
+                args.Uri(&mut uri_raw)?;
+                let requester_uri = take_pwstr(uri_raw);
+                let requester_origin = url::Url::parse(&requester_uri).ok().map(|u| u.origin());
+
+                let Some(kind) = map_permission_kind(raw_kind) else {
+                    args.SetState(COREWEBVIEW2_PERMISSION_STATE_DEFAULT)?;
+                    return Ok(());
+                };
+
+                if kind == PermissionKind::Notifications {
+                    let same_origin = matches!(
+                        (&ctx.service_origin, &requester_origin),
+                        (Ok(a), Some(b)) if a == b
+                    );
+                    let allow = same_origin && ctx.perm_state.borrow().notifications_enabled;
+                    args.SetState(if allow {
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                    } else {
+                        COREWEBVIEW2_PERMISSION_STATE_DENY
+                    })?;
+                    return Ok(());
+                }
+
+                let resolution = {
+                    let st = ctx.perm_state.borrow();
+                    eval_permission(kind, st.notifications_enabled, &st.permissions)
+                };
+                match resolution {
+                    PermissionResolution::Allow => {
+                        args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                    }
+                    PermissionResolution::Deny => {
+                        args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                    }
+                    PermissionResolution::Prompt => {
+                        let deferral = args.GetDeferral()?;
+                        let req_id = ctx.next_id.get().saturating_add(1);
+                        ctx.next_id.set(req_id);
+                        ctx.pending_permissions
+                            .borrow_mut()
+                            .insert(req_id, PendingPermission { args, deferral });
+                        let origin = requester_origin
+                            .map(|o| o.ascii_serialization())
+                            .unwrap_or_default();
+                        (ctx.on_event)(
+                            ctx.id,
+                            HostEvent::PermissionRequested {
+                                request_id: req_id,
+                                kind,
+                                origin,
+                            },
+                        );
+                    }
+                }
+            }
+            Ok(())
+        },
+    ))
+}
+
+fn make_notification_handler(
+    id: ServiceId,
+    next_id: Rc<Cell<u64>>,
+    notifications: Rc<RefCell<HashMap<u64, ICoreWebView2Notification>>>,
+    on_event: HostEventSink,
+) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NotificationReceivedEventHandler {
+    NotificationReceivedEventHandler::create(Box::new(
+        move |_sender, args: Option<ICoreWebView2NotificationReceivedEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            // SAFETY: `args` and `notif` are live WebView2 COM objects on the UI thread.
+            unsafe {
+                args.SetHandled(true)?;
+                let notif = args.Notification()?;
+                let mut title_raw = windows::core::PWSTR::null();
+                let mut body_raw = windows::core::PWSTR::null();
+                let mut tag_raw = windows::core::PWSTR::null();
+                let mut silent = BOOL(0);
+                let _ = notif.Title(&mut title_raw);
+                let _ = notif.Body(&mut body_raw);
+                let _ = notif.Tag(&mut tag_raw);
+                let _ = notif.IsSilent(&mut silent);
+                let title = take_pwstr(title_raw);
+                let body = take_pwstr(body_raw);
+                let tag_str = take_pwstr(tag_raw);
+                let tag = (!tag_str.is_empty()).then_some(tag_str);
+
+                let notification_id = next_id.get().saturating_add(1);
+                next_id.set(notification_id);
+                notifications
+                    .borrow_mut()
+                    .insert(notification_id, notif.clone());
+
+                let close_map = notifications.clone();
+                let close_sink = on_event.clone();
+                let close_handler =
+                    NotificationCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                        close_map.borrow_mut().remove(&notification_id);
+                        close_sink(
+                            id,
+                            HostEvent::NotificationCloseRequested { notification_id },
+                        );
+                        Ok(())
+                    }));
+                let mut close_token = 0i64;
+                let _ = notif.add_CloseRequested(&close_handler, &mut close_token);
+
+                on_event(
+                    id,
+                    HostEvent::NotificationReceived {
+                        notification_id,
+                        title,
+                        body,
+                        tag,
+                        silent: silent.as_bool(),
+                    },
+                );
+            }
+            Ok(())
+        },
+    ))
+}
+
+fn make_nav_starting_handler(
+    id: ServiceId,
+    on_event: HostEventSink,
+) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NavigationStartingEventHandler {
+    NavigationStartingEventHandler::create(Box::new(
+        move |_sender, args: Option<ICoreWebView2NavigationStartingEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            // SAFETY: `args` is the live NavigationStarting COM event args on the UI thread.
+            unsafe {
+                let mut uri_raw = windows::core::PWSTR::null();
+                if args.Uri(&mut uri_raw).is_ok() {
+                    let uri = take_pwstr(uri_raw);
+                    match classify_top_level_navigation(&uri) {
+                        TopLevelNavAction::Allow => {}
+                        TopLevelNavAction::Cancel => {
+                            let _ = args.SetCancel(true);
+                        }
+                        TopLevelNavAction::OpenExternal(ext_uri) => {
+                            let _ = args.SetCancel(true);
+                            on_event(id, HostEvent::ExternalNavigationRequested { uri: ext_uri });
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
+    ))
+}
+
+#[derive(Clone)]
+struct NewWindowCtx {
+    id: ServiceId,
+    service_url: String,
+    profile_name: String,
+    links: LinkHandling,
+    internal_hosts: Vec<String>,
+    auth_popup_hosts: Vec<String>,
+    environment: ICoreWebView2Environment10,
+    perm_ctx: PermissionCtx,
+    on_event: HostEventSink,
+}
+
+fn make_new_window_handler(
+    ctx: NewWindowCtx,
+) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NewWindowRequestedEventHandler {
+    NewWindowRequestedEventHandler::create(Box::new(
+        move |_sender, args: Option<ICoreWebView2NewWindowRequestedEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            // SAFETY: `args` and `ctx.environment` are live COM objects on the UI thread.
+            unsafe {
+                let mut uri_raw = windows::core::PWSTR::null();
+                args.Uri(&mut uri_raw)?;
+                let target_url = take_pwstr(uri_raw);
+
+                match classify_new_window(
+                    &target_url,
+                    &ctx.service_url,
+                    ctx.links,
+                    &ctx.internal_hosts,
+                    &ctx.auth_popup_hosts,
+                ) {
+                    NewWindowAction::Block => {
+                        args.SetHandled(true)?;
+                    }
+                    NewWindowAction::OpenExternal(uri) => {
+                        args.SetHandled(true)?;
+                        (ctx.on_event)(ctx.id, HostEvent::ExternalNavigationRequested { uri });
+                    }
+                    NewWindowAction::AuthPopup | NewWindowAction::InAppPopup => {
+                        let deferral = args.GetDeferral()?;
+                        let (mut w, mut h) = (860i32, 720i32);
+                        if let Ok(features) = args.WindowFeatures() {
+                            let mut has_size = BOOL(0);
+                            if features.HasSize(&mut has_size).is_ok() && has_size.as_bool() {
+                                let (mut fw, mut fh) = (0u32, 0u32);
+                                let _ = features.Width(&mut fw);
+                                let _ = features.Height(&mut fh);
+                                if fw >= 320 && fh >= 240 {
+                                    w = fw.min(1920) as i32;
+                                    h = fh.min(1200) as i32;
+                                }
+                            }
+                        }
+                        let Ok(popup_hwnd) = create_popup_window(w, h) else {
+                            let _ = deferral.Complete();
+                            return Ok(());
+                        };
+                        let options = match ctx.environment.CreateCoreWebView2ControllerOptions() {
+                            Ok(opt) => opt,
+                            Err(_) => {
+                                let _ = DestroyWindow(popup_hwnd);
+                                let _ = deferral.Complete();
+                                return Ok(());
+                            }
+                        };
+                        if options
+                            .SetProfileName(&HSTRING::from(ctx.profile_name.as_str()))
+                            .is_err()
+                        {
+                            let _ = DestroyWindow(popup_hwnd);
+                            let _ = deferral.Complete();
+                            return Ok(());
+                        }
+                        let popup_ctx = ctx.clone();
+                        let deferral_for_cb = deferral.clone();
+                        let args_for_cb = args.clone();
+                        let handler = CreateCoreWebView2ControllerCompletedHandler::create(
+                            Box::new(move |result, controller| {
+                                if result.is_err() || !IsWindow(Some(popup_hwnd)).as_bool() {
+                                    let _ = DestroyWindow(popup_hwnd);
+                                    let _ = deferral_for_cb.Complete();
+                                    return Ok(());
+                                }
+                                let Some(controller) = controller else {
+                                    let _ = DestroyWindow(popup_hwnd);
+                                    let _ = deferral_for_cb.Complete();
+                                    return Ok(());
+                                };
+                                let mut client = RECT::default();
+                                let _ = GetClientRect(popup_hwnd, &mut client);
+                                let _ = controller.SetBounds(RECT {
+                                    left: 0,
+                                    top: 0,
+                                    right: client.right,
+                                    bottom: client.bottom,
+                                });
+                                let _ = controller.SetIsVisible(true);
+                                if let Ok(popup_wv) = controller.CoreWebView2() {
+                                    let mut tok = 0i64;
+                                    let close_h = WindowCloseRequestedEventHandler::create(
+                                        Box::new(move |_, _| {
+                                            let _ = DestroyWindow(popup_hwnd);
+                                            Ok(())
+                                        }),
+                                    );
+                                    let _ = popup_wv.add_WindowCloseRequested(&close_h, &mut tok);
+                                    let nav_h = make_nav_starting_handler(
+                                        popup_ctx.id,
+                                        popup_ctx.on_event.clone(),
+                                    );
+                                    let _ = popup_wv.add_NavigationStarting(&nav_h, &mut tok);
+                                    let perm_h =
+                                        make_permission_handler(popup_ctx.perm_ctx.clone());
+                                    let _ = popup_wv.add_PermissionRequested(&perm_h, &mut tok);
+
+                                    let _ = args_for_cb.SetNewWindow(&popup_wv);
+                                    let _ = args_for_cb.SetHandled(true);
+                                }
+                                POPUPS.with(|p| {
+                                    p.borrow_mut().insert(popup_hwnd.0 as isize, controller);
+                                });
+                                let _ = deferral_for_cb.Complete();
+                                (popup_ctx.on_event)(
+                                    popup_ctx.id,
+                                    HostEvent::NewWindowRequested {
+                                        target_url: target_url.clone(),
+                                    },
+                                );
+                                Ok(())
+                            }),
+                        );
+                        if ctx
+                            .environment
+                            .CreateCoreWebView2ControllerWithOptions(popup_hwnd, &options, &handler)
+                            .is_err()
+                        {
+                            let _ = DestroyWindow(popup_hwnd);
+                            let _ = deferral.Complete();
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
+    ))
+}
+
+fn ensure_popup_class_registered() {
+    use std::sync::Once;
+    static REGISTERED: Once = Once::new();
+    REGISTERED.call_once(|| {
+        // SAFETY: `popup_wnd_proc` matches `WNDPROC`'s ABI; `GetModuleHandleW(None)`
+        // returns this process's module.
+        unsafe {
+            let Ok(hinstance) = GetModuleHandleW(None) else {
+                return;
+            };
+            let class = WNDCLASSEXW {
+                cbSize: u32::try_from(size_of::<WNDCLASSEXW>()).unwrap_or_default(),
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(popup_wnd_proc),
+                hInstance: HINSTANCE(hinstance.0),
+                hbrBackground: HBRUSH::default(),
+                lpszClassName: POPUP_WINDOW_CLASS,
+                ..Default::default()
+            };
+            let _ = RegisterClassExW(&class);
+        }
+    });
+}
+
+unsafe extern "system" fn popup_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_SIZE => {
+            let mut client = RECT::default();
+            // SAFETY: `hwnd` is a live top-level popup window on this UI thread.
+            unsafe {
+                if GetClientRect(hwnd, &mut client).is_ok() {
+                    POPUPS.with(|p| {
+                        if let Some(controller) = p.borrow().get(&(hwnd.0 as isize)) {
+                            let _ = controller.SetBounds(RECT {
+                                left: 0,
+                                top: 0,
+                                right: client.right,
+                                bottom: client.bottom,
+                            });
+                        }
+                    });
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_DESTROY => {
+            POPUPS.with(|p| {
+                if let Some(controller) = p.borrow_mut().remove(&(hwnd.0 as isize)) {
+                    // SAFETY: closing the popup's controller on popup destroy.
+                    unsafe {
+                        let _ = controller.Close();
+                    }
+                }
+            });
+            // SAFETY: forwarding WM_DESTROY to DefWindowProcW.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        // SAFETY: default handling for all other window messages.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn create_popup_window(width: i32, height: i32) -> windows::core::Result<HWND> {
+    ensure_popup_class_registered();
+    // SAFETY: `POPUP_WINDOW_CLASS` is registered above on this UI thread.
+    unsafe {
+        CreateWindowExW(
+            Default::default(),
+            POPUP_WINDOW_CLASS,
+            windows::core::w!("Pingilot"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            width,
+            height,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
 }
 
 fn make_ua_handler(

@@ -20,6 +20,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             app::focus_main(app)
         }))
+        .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(
@@ -37,6 +38,14 @@ pub fn run() {
             ui_api::add_custom_service,
             ui_api::activate_service,
             ui_api::set_modal_open,
+            ui_api::get_dnd,
+            ui_api::set_dnd,
+            ui_api::list_permission_prompts,
+            ui_api::respond_permission_prompt,
+            ui_api::get_service_settings,
+            ui_api::update_service_notifications,
+            ui_api::reset_service_permissions,
+            ui_api::simulate_toast_click,
         ])
         .setup(|app| {
             app::create_main_window(app.handle())?;

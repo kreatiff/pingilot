@@ -28,8 +28,17 @@ pub const LOGIN_DETECT_JS: &str = include_str!("../inject/login-detect.js");
 pub enum BridgeEffect {
     BadgesChanged,
     TitleChanged,
-    ScheduleBadgeFlush { delay: Duration },
+    ScheduleBadgeFlush {
+        delay: Duration,
+    },
     ExecuteScript(String),
+    MediaChanged(bool),
+    Notification {
+        title: String,
+        body: String,
+        tag: Option<String>,
+        silent: bool,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -132,9 +141,23 @@ impl BridgeTracker {
                     tracing::debug!(?id, %file, "bridge: injectJs asset not found");
                 }
             }
-            PageMessage::Media { .. }
-            | PageMessage::Notification { .. }
-            | PageMessage::LoginForm { .. } => {
+            PageMessage::Media { capturing } => {
+                effects.push(BridgeEffect::MediaChanged(capturing));
+            }
+            PageMessage::Notification {
+                title,
+                body,
+                tag,
+                silent,
+            } => {
+                effects.push(BridgeEffect::Notification {
+                    title,
+                    body,
+                    tag,
+                    silent,
+                });
+            }
+            PageMessage::LoginForm { .. } => {
                 tracing::debug!(?id, "bridge: deferred message");
             }
         }
@@ -356,5 +379,35 @@ mod tests {
             1_001,
         );
         assert!(traversal.is_empty());
+    }
+
+    #[test]
+    fn media_and_notification_messages_emit_effects() {
+        let (_dir, state, id) = state_with_service("custom");
+        let mut tracker = BridgeTracker::default();
+
+        let media_fx = tracker.handle_raw_at(
+            &state,
+            id,
+            r#"{"ch":"pingilot","v":1,"type":"media","capturing":true}"#,
+            1_000,
+        );
+        assert_eq!(media_fx, vec![BridgeEffect::MediaChanged(true)]);
+
+        let notif_fx = tracker.handle_raw_at(
+            &state,
+            id,
+            r#"{"ch":"pingilot","v":1,"type":"notification","title":"Ping","body":"Hello","tag":"t1","silent":true}"#,
+            1_010,
+        );
+        assert_eq!(
+            notif_fx,
+            vec![BridgeEffect::Notification {
+                title: "Ping".into(),
+                body: "Hello".into(),
+                tag: Some("t1".into()),
+                silent: true,
+            }]
+        );
     }
 }
