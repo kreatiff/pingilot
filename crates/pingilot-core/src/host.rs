@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::ServiceId;
-use crate::config::{Decision, LinkHandling, PermissionKind};
+use crate::config::{Decision, LinkHandling, PermissionKind, Theme};
 use crate::shortcuts::Shortcut;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -129,6 +129,8 @@ pub struct WebviewSpec {
     pub auth_popup_hosts: Vec<String>,
     /// See `PingilotExt::auth_popup_returns_to_service`.
     pub auth_popup_returns_to_service: bool,
+    /// Preferred colour scheme for the page (`prefers-color-scheme`).
+    pub theme: Theme,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -167,6 +169,10 @@ pub trait WebviewHost {
     }
     /// DevTools for one service (debug builds only; the caller checks).
     fn open_devtools(&mut self, _id: ServiceId) -> Result<(), HostError> {
+        Ok(())
+    }
+    /// Set `prefers-color-scheme` for a live service (its profile).
+    fn set_color_scheme(&mut self, _id: ServiceId, _theme: Theme) -> Result<(), HostError> {
         Ok(())
     }
     /// Navigate the service's main webview to `url`.
@@ -267,6 +273,7 @@ mod fake {
         SetZoom(ServiceId, f64),
         OpenDevTools(ServiceId),
         Navigate(ServiceId, String),
+        SetColorScheme(ServiceId, Theme),
     }
 
     /// Records every call. `suspend_succeeds` controls what `try_suspend` returns.
@@ -394,6 +401,11 @@ mod fake {
         fn set_zoom(&mut self, id: ServiceId, zoom: f64) -> Result<(), HostError> {
             self.require(id)?;
             self.calls.push(HostCall::SetZoom(id, zoom));
+            Ok(())
+        }
+        fn set_color_scheme(&mut self, id: ServiceId, theme: Theme) -> Result<(), HostError> {
+            self.require(id)?;
+            self.calls.push(HostCall::SetColorScheme(id, theme));
             Ok(())
         }
         fn navigate(&mut self, id: ServiceId, url: &str) -> Result<(), HostError> {
@@ -535,6 +547,7 @@ mod tests {
             internal_hosts: vec![],
             auth_popup_hosts: vec![],
             auth_popup_returns_to_service: false,
+            theme: Theme::System,
         };
         let received = Rc::new(RefCell::new(Vec::new()));
         let recorder = received.clone();
@@ -568,6 +581,7 @@ mod tests {
             internal_hosts: vec![],
             auth_popup_hosts: vec![],
             auth_popup_returns_to_service: false,
+            theme: Theme::System,
         }
     }
 

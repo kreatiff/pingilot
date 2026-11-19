@@ -322,3 +322,39 @@ export async function updateServiceAppearance(
 ): Promise<Appearance> {
   return invoke<Appearance>('update_service_appearance', { id, appearance });
 }
+
+// ---- App settings ---------------------------------------------------------
+
+export type ThemeSetting = 'system' | 'light' | 'dark';
+export type BatterySaverSetting = 'off' | 'on' | 'on_battery';
+export type BadgeStyleSetting = 'count' | 'dot';
+
+/** Mirrors `pingilot_core::config::Settings` (snake_case, as serialized). */
+export interface AppSettings {
+  start_minimized: boolean;
+  close_to_tray: boolean;
+  autostart: boolean;
+  theme: ThemeSetting;
+  dnd: { enabled: boolean; hide_badges: boolean; schedule: unknown };
+  suspend_after_min: number;
+  hibernate_after_min: number;
+  battery_saver: BatterySaverSetting;
+  memory_cap_mb: number | null;
+  global_hotkey: string | null;
+  badge_style: BadgeStyleSetting;
+  flash_taskbar: boolean;
+  onepassword: unknown;
+}
+
+export async function getSettings(): Promise<AppSettings> {
+  return invoke<AppSettings>('get_settings');
+}
+
+/** Validates and applies; rejects with a message when something is not allowed. */
+export async function updateSettings(settings: AppSettings): Promise<AppSettings> {
+  return invoke<AppSettings>('update_settings', { settings });
+}
+
+export async function openRecipesFolder(): Promise<void> {
+  await invoke('open_recipes_folder');
+}

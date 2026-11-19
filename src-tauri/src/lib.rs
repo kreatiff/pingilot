@@ -11,6 +11,7 @@ mod recipes;
 mod scheduler;
 mod service_menu;
 mod services;
+mod settings;
 mod state;
 mod ui_api;
 
@@ -24,6 +25,10 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(hotkey::plugin())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(
@@ -59,6 +64,9 @@ pub fn run() {
             ui_api::get_hotkey_status,
             ui_api::show_service_menu,
             ui_api::update_service_appearance,
+            ui_api::get_settings,
+            ui_api::update_settings,
+            ui_api::open_recipes_folder,
             ui_api::reorder_service,
             ui_api::remove_service,
         ])

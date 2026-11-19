@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 
 use pingilot_core::ServiceId;
-use pingilot_core::config::{Decision, LinkHandling, PermissionKind};
+use pingilot_core::config::{Decision, LinkHandling, PermissionKind, Theme};
 use pingilot_core::host::{
     GlobalEventSink, GlobalHostEvent, HostError, HostEvent, HostEventSink, ProcessFailedKind,
     ProcessMemorySnapshot, Rect, WebviewHost, WebviewSpec,
@@ -51,7 +51,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
     COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    COREWEBVIEW2_PHYSICAL_KEY_STATUS, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PHYSICAL_KEY_STATUS, COREWEBVIEW2_PREFERRED_COLOR_SCHEME,
+    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT, COREWEBVIEW2_PROCESS_FAILED_KIND,
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
@@ -267,6 +269,7 @@ impl WebviewHost for Host {
             internal_hosts: spec.internal_hosts.clone(),
             auth_popup_hosts: spec.auth_popup_hosts.clone(),
             auth_popup_returns_to_service: spec.auth_popup_returns_to_service,
+            theme: spec.theme,
             environment: self.environment.borrow().clone(),
             next_id: self.next_id.clone(),
             perm_state,
@@ -489,6 +492,17 @@ impl WebviewHost for Host {
         unsafe {
             let webview = controller.CoreWebView2().map_err(platform_err)?;
             webview.OpenDevToolsWindow().map_err(platform_err)
+        }
+    }
+
+    fn set_color_scheme(&mut self, id: ServiceId, theme: Theme) -> Result<(), HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let controller = entry.controller.as_ref().ok_or(HostError::NotFound)?;
+        // SAFETY: see above.
+        unsafe {
+            let webview = controller.CoreWebView2().map_err(platform_err)?;
+            apply_color_scheme(&webview, theme).map_err(platform_err)
         }
     }
 
@@ -756,6 +770,7 @@ struct NewController {
     internal_hosts: Vec<String>,
     auth_popup_hosts: Vec<String>,
     auth_popup_returns_to_service: bool,
+    theme: Theme,
     environment: ICoreWebView2Environment10,
     next_id: Rc<Cell<u64>>,
     perm_state: Rc<RefCell<LivePermissionState>>,
@@ -802,6 +817,7 @@ fn setup_new_controller(
         internal_hosts,
         auth_popup_hosts,
         auth_popup_returns_to_service,
+        theme,
         environment,
         next_id,
         perm_state,
@@ -852,6 +868,10 @@ fn setup_new_controller(
 
         if let Err(err) = install_accelerators(controller) {
             warn!(?id, ?err, "WebviewHost: AcceleratorKeyPressed failed");
+        }
+
+        if let Err(err) = apply_color_scheme(&webview, theme) {
+            warn!(?id, ?err, "WebviewHost: PreferredColorScheme failed");
         }
 
         let mut token = 0i64;
@@ -954,6 +974,24 @@ fn setup_new_controller(
         "WebviewHost: controller ready"
     );
     Ok(())
+}
+
+/// Sets the profile's preferred colour scheme, which is what
+/// `prefers-color-scheme` reports to pages in that profile.
+///
+/// # Safety
+/// `webview` must be a live webview on the UI thread.
+unsafe fn apply_color_scheme(webview: &ICoreWebView2, theme: Theme) -> windows::core::Result<()> {
+    let scheme: COREWEBVIEW2_PREFERRED_COLOR_SCHEME = match theme {
+        Theme::System => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
+        Theme::Light => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+        Theme::Dark => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+    };
+    // SAFETY: per this function's contract.
+    unsafe {
+        let wv13: ICoreWebView2_13 = webview.cast()?;
+        wv13.Profile()?.SetPreferredColorScheme(scheme)
+    }
 }
 
 /// Hooks `AcceleratorKeyPressed` so the shortcut table works while focus is

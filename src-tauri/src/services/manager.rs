@@ -145,6 +145,15 @@ impl<H: WebviewHost> ServiceManager<H> {
         });
     }
 
+    /// Apply a colour scheme change to every live service.
+    pub fn apply_theme(&mut self, state: &AppState, theme: pingilot_core::config::Theme) {
+        for id in state.loaded_service_ids() {
+            if let Err(err) = self.host.set_color_scheme(id, theme) {
+                tracing::warn!(?err, "ServiceManager: set_color_scheme failed");
+            }
+        }
+    }
+
     /// Hide or show the active service webview so full-window UI modals can
     /// render over the service area (SPEC "UI shell").
     pub fn set_modal_open(&mut self, open: bool) {
@@ -621,6 +630,7 @@ impl<H: WebviewHost> ServiceManager<H> {
             auth_popup_returns_to_service: recipe
                 .and_then(|r| r.manifest.pingilot.as_ref())
                 .is_some_and(|p| p.auth_popup_returns_to_service),
+            theme: config.settings.theme,
         })
     }
 }
@@ -907,6 +917,13 @@ pub mod runtime {
         flush_side_effects(app_handle);
         crate::badges::sync_shell_badges(app_handle);
         let _ = app_handle.emit("service-state-changed", id);
+    }
+
+    /// Tell every live service the new preferred colour scheme.
+    pub fn apply_theme(app_handle: &AppHandle) {
+        let state = app_handle.state::<AppState>();
+        let theme = state.read_config().settings.theme;
+        with_manager(|m| m.apply_theme(&state, theme));
     }
 
     pub fn reload_service(app_handle: &AppHandle, id: ServiceId) {

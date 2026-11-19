@@ -57,6 +57,21 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         .min_inner_size(800.0, 600.0)
         .build()?;
 
+    let (theme, start_hidden) = {
+        let state = app.state::<AppState>();
+        let settings = state.read_config().settings.clone();
+        // `--minimized` is what the autostart entry passes at sign-in.
+        let launched_at_login = std::env::args().any(|a| a == "--minimized");
+        (
+            settings.theme,
+            settings.start_minimized && launched_at_login,
+        )
+    };
+    crate::settings::apply_theme(app, theme);
+    if start_hidden {
+        let _ = window.hide();
+    }
+
     let size = window
         .inner_size()?
         .to_logical::<f64>(window.scale_factor()?);

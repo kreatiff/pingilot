@@ -560,6 +560,38 @@ pub async fn remove_service(app: AppHandle, id: ServiceId) -> Result<(), String>
     }
 }
 
+/// App-wide settings for the Settings dialog.
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> pingilot_core::config::Settings {
+    state.read_config().settings.clone()
+}
+
+/// Validate, apply side effects (hotkey, autostart, theme) and save. On any
+/// failure nothing is saved and the error is shown in the dialog.
+#[tauri::command]
+pub fn update_settings(
+    app: AppHandle,
+    settings: pingilot_core::config::Settings,
+) -> Result<pingilot_core::config::Settings, String> {
+    crate::settings::apply(&app, settings)
+}
+
+/// Opens the folder where user recipes live, creating it if needed.
+#[tauri::command]
+pub fn open_recipes_folder(app: AppHandle) -> Result<(), String> {
+    use tauri::Manager as _;
+    use tauri_plugin_opener::OpenerExt as _;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| err.to_string())?
+        .join("recipes");
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|err| err.to_string())
+}
+
 /// Why the global hotkey is not registered, or `None` when it is (or is off).
 #[tauri::command]
 pub fn get_hotkey_status(status: State<'_, crate::hotkey::HotkeyStatus>) -> Option<String> {

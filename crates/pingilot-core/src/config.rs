@@ -293,6 +293,48 @@ impl Default for Settings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SettingsError {
+    #[error("the suspend delay must be between 1 minute and 24 hours")]
+    SuspendRange,
+    #[error("the hibernate delay must be at least the suspend delay and at most 7 days")]
+    HibernateRange,
+    #[error("the memory cap must be between 256 MB and 65536 MB")]
+    MemoryCapRange,
+    #[error("global hotkey: {0}")]
+    Hotkey(String),
+}
+
+impl Settings {
+    /// Range-check what the Settings dialog sent and normalise the hotkey
+    /// (empty means off; anything else must parse as a safe accelerator).
+    pub fn validated(mut self) -> Result<Self, SettingsError> {
+        if !(1..=24 * 60).contains(&self.suspend_after_min) {
+            return Err(SettingsError::SuspendRange);
+        }
+        if self.hibernate_after_min < self.suspend_after_min
+            || self.hibernate_after_min > 7 * 24 * 60
+        {
+            return Err(SettingsError::HibernateRange);
+        }
+        if self
+            .memory_cap_mb
+            .is_some_and(|mb| !(256..=65_536).contains(&mb))
+        {
+            return Err(SettingsError::MemoryCapRange);
+        }
+        self.global_hotkey = match self.global_hotkey.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(text) => Some(
+                crate::shortcuts::parse_accelerator(text)
+                    .map_err(|e| SettingsError::Hotkey(e.to_string()))?
+                    .to_string(),
+            ),
+        };
+        Ok(self)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
@@ -513,6 +555,65 @@ mod tests {
         assert!(svc.enabled && svc.autofill);
         assert_eq!(svc.recipe_id, "custom");
         assert_eq!(svc.zoom, 1.0);
+    }
+
+    #[test]
+    fn settings_validation_checks_ranges_and_normalises_the_hotkey() {
+        let ok = Settings::default().validated().unwrap();
+        assert_eq!(ok.global_hotkey.as_deref(), Some("Ctrl+Alt+Space"));
+
+        let with = |f: &dyn Fn(&mut Settings)| {
+            let mut s = Settings::default();
+            f(&mut s);
+            s.validated()
+        };
+        assert_eq!(
+            with(&|s| s.suspend_after_min = 0),
+            Err(SettingsError::SuspendRange)
+        );
+        assert_eq!(
+            with(&|s| s.suspend_after_min = 1441),
+            Err(SettingsError::SuspendRange)
+        );
+        assert_eq!(
+            with(&|s| {
+                s.suspend_after_min = 30;
+                s.hibernate_after_min = 20;
+            }),
+            Err(SettingsError::HibernateRange)
+        );
+        assert_eq!(
+            with(&|s| s.hibernate_after_min = 7 * 24 * 60 + 1),
+            Err(SettingsError::HibernateRange)
+        );
+        assert_eq!(
+            with(&|s| s.memory_cap_mb = Some(100)),
+            Err(SettingsError::MemoryCapRange)
+        );
+        assert!(with(&|s| s.memory_cap_mb = Some(2048)).is_ok());
+        assert!(with(&|s| s.memory_cap_mb = None).is_ok());
+
+        assert_eq!(
+            with(&|s| s.global_hotkey = Some("  ctrl + alt + K ".into()))
+                .unwrap()
+                .global_hotkey
+                .as_deref(),
+            Some("Ctrl+Alt+K")
+        );
+        assert_eq!(
+            with(&|s| s.global_hotkey = Some("  ".into()))
+                .unwrap()
+                .global_hotkey,
+            None
+        );
+        assert_eq!(
+            with(&|s| s.global_hotkey = None).unwrap().global_hotkey,
+            None
+        );
+        assert!(matches!(
+            with(&|s| s.global_hotkey = Some("A".into())),
+            Err(SettingsError::Hotkey(_))
+        ));
     }
 
     #[test]

@@ -27,6 +27,11 @@
     removeService,
     onServiceMenuEvents,
     updateServiceAppearance,
+    getSettings,
+    updateSettings,
+    openRecipesFolder,
+    getHotkeyStatus,
+    type AppSettings,
     type DiagnosticsRow,
     type AppInfo,
     type ServiceSummary,
@@ -72,6 +77,20 @@
   let unlistenShortcut: UnlistenFn | null = null;
   let unlistenMenu: UnlistenFn | null = null;
 
+  const SETTINGS_TABS = [
+    { id: 'general', label: 'General' },
+    { id: 'notifications', label: 'Notifications' },
+    { id: 'performance', label: 'Performance' },
+    { id: 'recipes', label: 'Recipes' },
+    { id: 'about', label: 'About' },
+  ] as const;
+  let showSettings = $state(false);
+  let settings = $state<AppSettings | null>(null);
+  let settingsTab = $state<(typeof SETTINGS_TABS)[number]['id']>('general');
+  let settingsError = $state<string | null>(null);
+  let hotkeyText = $state('');
+  let hotkeyError = $state<string | null>(null);
+
   let removeTarget = $state<ServiceSummary | null>(null);
   let servicesEl = $state<HTMLElement | null>(null);
   let dragId = $state<string | null>(null);
@@ -103,6 +122,7 @@
       permissionPrompts.length > 0 ||
       unresponsiveService !== null ||
       removeTarget !== null ||
+      showSettings ||
       showDiagnostics;
     if (want !== modalOpenSent) {
       modalOpenSent = want;
@@ -132,13 +152,14 @@
 
     unlisten = await onServiceEvents(refresh);
     unlistenShortcut = await onShortcut(async (kind) => {
-      if (kind === 'settings' && activeService) {
-        await openServiceSettings(activeService.id);
+      if (kind === 'settings') {
+        await toggleSettings(true);
       } else if (kind === 'activated') {
         // Rust already switched service and showed it; drop any open dialog.
         showAddForm = false;
         settingsService = null;
         showDiagnostics = false;
+        showSettings = false;
         modalError = null;
         modalOpenSent = false;
         await refresh();
@@ -189,6 +210,7 @@
   function onWindowKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.defaultPrevented || currentPrompt) return;
     if (removeTarget) void cancelRemove();
+    else if (showSettings) void toggleSettings(false);
     else if (settingsService) void closeServiceSettings();
     else if (showDiagnostics) void toggleDiagnostics(false);
     else if (showAddForm) {
@@ -218,6 +240,57 @@
       await saveAppearance({ image: await fileToIconDataUrl(file) });
     } catch (err) {
       modalError = `That file could not be used as an icon (${String(err)})`;
+    }
+  }
+
+  async function toggleSettings(open: boolean) {
+    showSettings = open;
+    settingsError = null;
+    hotkeyError = null;
+    if (open) {
+      showAddForm = false;
+      settingsService = null;
+      showDiagnostics = false;
+      try {
+        settings = await getSettings();
+        hotkeyText = settings.global_hotkey ?? '';
+        hotkeyError = await getHotkeyStatus();
+      } catch (err) {
+        settingsError = String(err);
+      }
+    }
+    await syncModalState();
+  }
+
+  /** Save the whole form; on failure show why and put the real values back. */
+  async function saveSettings() {
+    if (!settings) return;
+    settingsError = null;
+    try {
+      settings = await updateSettings($state.snapshot(settings) as AppSettings);
+      hotkeyText = settings.global_hotkey ?? '';
+    } catch (err) {
+      settingsError = String(err);
+      settings = await getSettings();
+      hotkeyText = settings.global_hotkey ?? '';
+    }
+  }
+
+  async function saveHotkey() {
+    if (!settings) return;
+    settings.global_hotkey = hotkeyText.trim() === '' ? null : hotkeyText;
+    hotkeyError = null;
+    await saveSettings();
+    // Shown next to the field, not twice.
+    hotkeyError = settingsError;
+    settingsError = null;
+  }
+
+  async function onOpenRecipes() {
+    try {
+      await openRecipesFolder();
+    } catch (err) {
+      settingsError = String(err);
     }
   }
 
@@ -376,6 +449,7 @@
       modalError = null;
     }
     showDiagnostics = false;
+    showSettings = false;
     modalOpenSent = permissionPrompts.length > 0 || unresponsiveService !== null;
     await activateService(id);
     await refresh();
@@ -602,23 +676,21 @@
           <path d="M5 20V10M12 20V4M19 20v-7" />
         </svg>
       </button>
-      {#if activeService}
-        <button
-          class="rail-btn"
-          type="button"
-          data-testid="service-settings-btn"
-          title="Service settings"
-          aria-label="Service settings"
-          onclick={() => openServiceSettings(activeService.id)}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="3" />
-            <path
-              d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"
-            />
-          </svg>
-        </button>
-      {/if}
+      <button
+        class="rail-btn"
+        type="button"
+        data-testid="app-settings-btn"
+        title="Settings"
+        aria-label="Settings"
+        onclick={() => toggleSettings(!showSettings)}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="3" />
+          <path
+            d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"
+          />
+        </svg>
+      </button>
       <button
         class="add"
         type="button"
@@ -844,6 +916,178 @@
       </div>
       {#if modalError}
         <p class="error">{modalError}</p>
+      {/if}
+    </div>
+  {:else if showSettings && settings}
+    <div class="add-dialog settings-dialog" role="dialog" aria-label="Settings" data-testid="settings-dialog">
+      <div class="dialog-header">
+        <h2>Settings</h2>
+        <button type="button" class="ghost" onclick={() => toggleSettings(false)}>Close</button>
+      </div>
+      <div class="settings-body">
+        <div class="tabs" role="tablist" aria-label="Settings sections">
+          {#each SETTINGS_TABS as tab (tab.id)}
+            <button
+              type="button"
+              role="tab"
+              class="tab"
+              class:selected={settingsTab === tab.id}
+              aria-selected={settingsTab === tab.id}
+              data-testid={`settings-tab-${tab.id}`}
+              onclick={() => (settingsTab = tab.id)}
+            >
+              {tab.label}
+            </button>
+          {/each}
+        </div>
+        <div class="tab-panel" role="tabpanel">
+          {#if settingsTab === 'general'}
+            <label class="checkbox-row">
+              <input type="checkbox" bind:checked={settings.autostart} onchange={saveSettings} />
+              <span>Start with Windows</span>
+            </label>
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                bind:checked={settings.start_minimized}
+                onchange={saveSettings}
+              />
+              <span>Start hidden in the tray when launched at sign-in</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" bind:checked={settings.close_to_tray} onchange={saveSettings} />
+              <span>Closing the window keeps Pingilot running in the tray</span>
+            </label>
+            <label class="field">
+              <span>Theme</span>
+              <select bind:value={settings.theme} onchange={saveSettings} data-testid="theme-select">
+                <option value="system">Match Windows</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+              <small>Also tells web pages which scheme you prefer.</small>
+            </label>
+            <label class="field">
+              <span>Show or hide Pingilot from anywhere</span>
+              <div class="inline">
+                <input
+                  type="text"
+                  placeholder="Off"
+                  bind:value={hotkeyText}
+                  onchange={saveHotkey}
+                  data-testid="hotkey-input"
+                />
+                {#if hotkeyText}
+                  <button
+                    type="button"
+                    onclick={() => {
+                      hotkeyText = '';
+                      void saveHotkey();
+                    }}
+                  >
+                    Clear
+                  </button>
+                {/if}
+              </div>
+              <small>For example Ctrl+Alt+Space. Needs Ctrl, Alt or Win.</small>
+              {#if hotkeyError}
+                <span class="error">{hotkeyError}</span>
+              {/if}
+            </label>
+          {:else if settingsTab === 'notifications'}
+            <label class="checkbox-row">
+              <input type="checkbox" bind:checked={settings.flash_taskbar} onchange={saveSettings} />
+              <span>Flash the taskbar when a muted notification arrives</span>
+            </label>
+            <label class="field">
+              <span>Unread badge style</span>
+              <select bind:value={settings.badge_style} onchange={saveSettings}>
+                <option value="count">Number</option>
+                <option value="dot">Dot</option>
+              </select>
+            </label>
+            <p class="meta">
+              Do Not Disturb is the bell in the rail. Each service has its own notification options
+              in its settings.
+            </p>
+          {:else if settingsTab === 'performance'}
+            <label class="field">
+              <span>Suspend background services after (minutes)</span>
+              <input
+                type="number"
+                min="1"
+                max="1440"
+                bind:value={settings.suspend_after_min}
+                onchange={saveSettings}
+                data-testid="suspend-input"
+              />
+            </label>
+            <label class="field">
+              <span>Unload suspended services after (minutes)</span>
+              <input
+                type="number"
+                min="1"
+                max="10080"
+                bind:value={settings.hibernate_after_min}
+                onchange={saveSettings}
+              />
+            </label>
+            <label class="field">
+              <span>Battery saver</span>
+              <select bind:value={settings.battery_saver} onchange={saveSettings}>
+                <option value="off">Off</option>
+                <option value="on_battery">Only on battery</option>
+                <option value="on">Always</option>
+              </select>
+              <small>Puts services that need notifications to sleep in short cycles.</small>
+            </label>
+            <label class="field">
+              <span>Memory limit (MB, empty for none)</span>
+              <input
+                type="number"
+                min="256"
+                step="256"
+                placeholder="No limit"
+                bind:value={settings.memory_cap_mb}
+                onchange={saveSettings}
+              />
+              <small>Past this, the least recently used background services are unloaded.</small>
+            </label>
+            <div class="actions">
+              <button type="button" onclick={() => toggleDiagnostics(true)}>Open diagnostics</button>
+            </div>
+          {:else if settingsTab === 'recipes'}
+            <ul class="perm-list recipe-list">
+              {#each recipes as recipe (recipe.id)}
+                <li>
+                  <span class="recipe-name">
+                    <img src={svgDataUrl(recipe.iconSvg)} alt="" draggable="false" />
+                    {recipe.name}
+                  </span>
+                  <span class="perm-decision">{recipe.id}</span>
+                </li>
+              {/each}
+            </ul>
+            <div class="actions">
+              <button type="button" onclick={onOpenRecipes}>Open recipes folder</button>
+            </div>
+            <p class="meta">
+              Drop a recipe folder in there and restart to add your own services to the catalog.
+            </p>
+          {:else}
+            <div class="about">
+              <h3>Pingilot {info?.version ?? ''}</h3>
+              <p class="meta">A fast workspace browser for Windows, built with Tauri and WebView2.</p>
+              <p class="meta">
+                Bundled service recipes are adapted from the Ferdium project and used under the MIT
+                licence. Third-party licences ship with the installer.
+              </p>
+            </div>
+          {/if}
+        </div>
+      </div>
+      {#if settingsError}
+        <p class="error">{settingsError}</p>
       {/if}
     </div>
   {:else if unresponsiveService}
@@ -1675,6 +1919,86 @@
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;
+  }
+  .settings-dialog {
+    width: 640px;
+  }
+  .settings-body {
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    gap: 18px;
+    min-height: 300px;
+  }
+  .tabs {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .add-dialog button.tab {
+    text-align: left;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 8px 10px;
+    border-radius: var(--radius-md);
+  }
+  .add-dialog button.tab:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .add-dialog button.tab.selected {
+    background: var(--accent-soft);
+    color: var(--text);
+    font-weight: 600;
+  }
+  .tab-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+  }
+  .field select,
+  .field input[type='number'] {
+    font: inherit;
+    font-size: 14px;
+    padding: 7px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--bg);
+    color: var(--text);
+    min-width: 0;
+  }
+  .field small {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .field .inline input {
+    flex: 1;
+  }
+  .recipe-list {
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .recipe-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    text-transform: none;
+  }
+  .recipe-name img {
+    width: 18px;
+    height: 18px;
+  }
+  .about h3 {
+    margin: 0 0 6px;
+    font-size: 16px;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--text);
+  }
+  .about p {
+    margin: 0 0 8px;
   }
   .add-dialog button.swatch {
     width: 26px;
