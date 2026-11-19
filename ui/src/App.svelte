@@ -31,6 +31,7 @@
     updateSettings,
     openRecipesFolder,
     getLicenses,
+    uiReady,
     getHotkeyStatus,
     type AppSettings,
     type DiagnosticsRow,
@@ -150,6 +151,7 @@
     permissionPrompts = loadedPrompts;
     await refresh();
     await syncModalState();
+    requestAnimationFrame(() => uiReady());
 
     unlisten = await onServiceEvents(refresh);
     unlistenShortcut = await onShortcut(async (kind) => {

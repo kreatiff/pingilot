@@ -26,6 +26,12 @@ pub struct AppInfo {
     version: &'static str,
 }
 
+/// The sidebar finished its first render (cold-start span ends here).
+#[tauri::command]
+pub fn ui_ready() {
+    crate::perf::ui_ready();
+}
+
 #[tauri::command]
 pub fn app_info() -> AppInfo {
     AppInfo {

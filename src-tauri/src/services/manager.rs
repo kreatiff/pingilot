@@ -118,7 +118,9 @@ impl<H: WebviewHost> ServiceManager<H> {
         if let Some(previous) = self.active.filter(|&previous| previous != id) {
             self.drive(state, previous, lifecycle::Event::Deactivate, no_sink());
         }
-        let already_had_webview = state.lifecycle(id).has_webview();
+        let switch_start = std::time::Instant::now();
+        let from = state.lifecycle(id);
+        let already_had_webview = from.has_webview();
         let was_modal_open = self.modal_open;
         self.modal_open = false;
         self.drive(state, id, lifecycle::Event::Activate, on_event);
@@ -143,6 +145,19 @@ impl<H: WebviewHost> ServiceManager<H> {
                 workspace.touch_active(id);
             }
         });
+        match from {
+            Lifecycle::Background => crate::perf::report(
+                "switch_background_to_active",
+                switch_start.elapsed(),
+                crate::perf::BACKGROUND_SWITCH_BUDGET,
+            ),
+            Lifecycle::Suspended => crate::perf::report(
+                "switch_suspended_to_active",
+                switch_start.elapsed(),
+                crate::perf::SUSPENDED_SWITCH_BUDGET,
+            ),
+            _ => {}
+        }
     }
 
     /// Apply a colour scheme change to every live service.
@@ -701,7 +716,11 @@ pub mod runtime {
     }
 
     fn with_manager<R>(f: impl FnOnce(&mut ServiceManager<Host>) -> R) -> Option<R> {
-        MANAGER.with(|cell| cell.borrow_mut().as_mut().map(f))
+        MANAGER.with(|cell| {
+            cell.borrow_mut()
+                .as_mut()
+                .map(|m| crate::perf::ui_task(|| f(m)))
+        })
     }
 
     fn flush_side_effects(app_handle: &AppHandle) {

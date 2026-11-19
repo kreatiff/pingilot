@@ -11,6 +11,11 @@ export interface AppInfo {
 }
 
 /** Returns null outside Tauri (e.g. plain `pnpm dev` in a browser). */
+/** Tells Rust the sidebar rendered (ends the cold-start span). */
+export function uiReady(): void {
+  invoke('ui_ready').catch(() => {});
+}
+
 export async function appInfo(): Promise<AppInfo | null> {
   try {
     return await invoke<AppInfo>('app_info');

@@ -7,6 +7,7 @@ mod bridge;
 mod hotkey;
 mod notify;
 mod onepassword;
+mod perf;
 mod recipes;
 mod scheduler;
 mod service_menu;
@@ -16,6 +17,7 @@ mod state;
 mod ui_api;
 
 pub fn run() {
+    perf::mark_process_start();
     app::init_tracing();
 
     tauri::Builder::default()
@@ -43,6 +45,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             ui_api::app_info,
+            ui_api::ui_ready,
             ui_api::list_services,
             ui_api::list_recipes,
             ui_api::add_service,
