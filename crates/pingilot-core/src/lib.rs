@@ -5,6 +5,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod appearance;
 pub mod badges;
 pub mod bridge;
 pub mod config;

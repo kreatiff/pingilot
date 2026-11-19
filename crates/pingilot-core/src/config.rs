@@ -13,6 +13,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::ServiceId;
+use crate::appearance::Appearance;
 
 /// Current schema version. Bump it and add a migration for every schema change.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -94,6 +95,8 @@ pub struct ServiceConfig {
     pub links: LinkHandling,
     /// 1Password fill bar and Ctrl+\.
     pub autofill: bool,
+    /// Custom rail icon and box background.
+    pub appearance: Appearance,
 }
 
 impl Default for ServiceConfig {
@@ -116,6 +119,7 @@ impl Default for ServiceConfig {
             permissions: BTreeMap::new(),
             links: LinkHandling::Default,
             autofill: true,
+            appearance: Appearance::default(),
         }
     }
 }

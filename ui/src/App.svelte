@@ -26,6 +26,7 @@
     reorderService,
     removeService,
     onServiceMenuEvents,
+    updateServiceAppearance,
     type DiagnosticsRow,
     type AppInfo,
     type ServiceSummary,
@@ -36,6 +37,7 @@
     type UnlistenFn,
   } from './lib/api';
   import { formatBytes, formatDiagnostics, formatIdle } from './lib/diagnostics';
+  import { EMPTY_APPEARANCE, SWATCHES, fileToIconDataUrl, inkFor } from './lib/appearance';
 
   let info = $state<AppInfo | null>(null);
   let services = $state<ServiceSummary[]>([]);
@@ -192,6 +194,30 @@
     else if (showAddForm) {
       if (selectedRecipe !== null) selectedRecipe = null;
       else void toggleAddForm(false);
+    }
+  }
+
+  async function saveAppearance(next?: Partial<typeof EMPTY_APPEARANCE>) {
+    if (!settingsService) return;
+    modalError = null;
+    try {
+      const wanted = { ...settingsService.appearance, ...next };
+      settingsService.appearance = await updateServiceAppearance(settingsService.id, wanted);
+      await refresh();
+    } catch (err) {
+      modalError = String(err);
+    }
+  }
+
+  async function onPickIconFile(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    try {
+      await saveAppearance({ image: await fileToIconDataUrl(file) });
+    } catch (err) {
+      modalError = `That file could not be used as an icon (${String(err)})`;
     }
   }
 
@@ -509,6 +535,7 @@
           class:dimmed={service.state === 'unloaded' || service.state === 'disabled'}
           class:disabled={!service.enabled}
           class:dragging={dragId === service.id}
+          style:background={service.appearance.background ?? undefined}
           class:drop-before={dragId !== null && dragId !== service.id && dropIndex === i && i < dragFrom}
           class:drop-after={dragId !== null && dragId !== service.id && dropIndex === i && i > dragFrom}
           style:transform={dragId === service.id ? `translateY(${dragDy}px) scale(0.96)` : undefined}
@@ -522,10 +549,18 @@
           onpointerup={onServicePointerUp}
           onpointercancel={onServicePointerUp}
         >
-          {#if service.iconSvg}
+          {#if service.appearance.image}
+            <img class="custom-icon" src={service.appearance.image} alt="" draggable="false" />
+          {:else if service.appearance.text}
+            <span class="avatar" style:color={inkFor(service.appearance.background)}>
+              {service.appearance.text}
+            </span>
+          {:else if service.iconSvg}
             <img class="recipe-icon" src={svgDataUrl(service.iconSvg)} alt="" draggable="false" />
           {:else}
-            <span class="avatar">{initial(service.name)}</span>
+            <span class="avatar" style:color={inkFor(service.appearance.background)}>
+              {initial(service.name)}
+            </span>
           {/if}
           {#if service.directCount > 0}
             <span class="unread-badge">{service.unreadLabel}</span>
@@ -684,6 +719,103 @@
           />
           <span>Show message content in toast</span>
         </label>
+      </div>
+      <div class="settings-section" data-testid="appearance-section">
+        <h3>Appearance</h3>
+        <div class="appearance-row">
+          <div
+            class="icon-preview"
+            style:background={settingsService.appearance.background ?? undefined}
+            aria-hidden="true"
+          >
+            {#if settingsService.appearance.image}
+              <img src={settingsService.appearance.image} alt="" />
+            {:else if settingsService.appearance.text}
+              <span style:color={inkFor(settingsService.appearance.background)}>
+                {settingsService.appearance.text}
+              </span>
+            {:else}
+              <span style:color={inkFor(settingsService.appearance.background)}>
+                {initial(settingsService.name)}
+              </span>
+            {/if}
+          </div>
+          <div class="appearance-fields">
+            <label class="field">
+              <span>Icon text or emoji</span>
+              <input
+                type="text"
+                maxlength="8"
+                placeholder="Letters or an emoji"
+                data-testid="icon-text"
+                bind:value={settingsService.appearance.text}
+                onchange={() => saveAppearance()}
+              />
+            </label>
+            <div class="field">
+              <span>Picture</span>
+              <div class="inline">
+                <label class="file-button">
+                  Choose image...
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    data-testid="icon-file"
+                    onchange={onPickIconFile}
+                  />
+                </label>
+                {#if settingsService.appearance.image}
+                  <button type="button" onclick={() => saveAppearance({ image: null })}>
+                    Remove picture
+                  </button>
+                {/if}
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <span>Background</span>
+          <div class="swatches" role="group" aria-label="Background colour">
+            <button
+              type="button"
+              class="swatch none"
+              class:selected={!settingsService.appearance.background}
+              title="Default"
+              aria-label="Default background"
+              onclick={() => saveAppearance({ background: null })}
+            ></button>
+            {#each SWATCHES as swatch (swatch)}
+              <button
+                type="button"
+                class="swatch"
+                class:selected={settingsService.appearance.background === swatch}
+                style:background={swatch}
+                title={swatch}
+                aria-label={`Background ${swatch}`}
+                onclick={() => saveAppearance({ background: swatch })}
+              ></button>
+            {/each}
+            <label class="swatch custom" title="Custom colour">
+              <input
+                type="color"
+                aria-label="Custom background colour"
+                value={settingsService.appearance.background ?? '#3b82f6'}
+                onchange={(e) => saveAppearance({ background: e.currentTarget.value })}
+              />
+            </label>
+          </div>
+        </div>
+        <div class="actions">
+          <button
+            type="button"
+            disabled={!settingsService.appearance.text &&
+              !settingsService.appearance.image &&
+              !settingsService.appearance.background}
+            onclick={() => saveAppearance({ ...EMPTY_APPEARANCE })}
+          >
+            Reset appearance
+          </button>
+        </div>
       </div>
       <div class="settings-section">
         <div class="dialog-header">
@@ -1018,6 +1150,15 @@
   .service {
     touch-action: none;
     user-select: none;
+  }
+  .custom-icon {
+    width: 30px;
+    height: 30px;
+    display: block;
+    border-radius: 7px;
+    object-fit: cover;
+    pointer-events: none;
+    -webkit-user-drag: none;
   }
   .recipe-icon {
     width: 24px;
@@ -1448,6 +1589,130 @@
   .add-dialog button:disabled {
     opacity: 0.45;
     cursor: default;
+  }
+  .appearance-row {
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+  }
+  .appearance-fields {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .icon-preview {
+    flex: none;
+    width: 56px;
+    height: 56px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    font-size: 24px;
+    font-weight: 600;
+  }
+  .icon-preview img {
+    width: 40px;
+    height: 40px;
+    border-radius: 9px;
+    object-fit: cover;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .field input[type='text'] {
+    font: inherit;
+    font-size: 14px;
+    padding: 7px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--bg);
+    color: var(--text);
+    min-width: 0;
+  }
+  .field .inline {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .file-button {
+    position: relative;
+    display: inline-block;
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--text);
+    padding: 7px 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    cursor: pointer;
+  }
+  .file-button:hover {
+    background: var(--hover);
+  }
+  .file-button:focus-within {
+    box-shadow: var(--ring);
+  }
+  .file-button input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    cursor: pointer;
+    width: 100%;
+  }
+  .swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .add-dialog button.swatch {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+  }
+  .add-dialog button.swatch.none {
+    background:
+      linear-gradient(135deg, transparent 45%, var(--muted) 45%, var(--muted) 55%, transparent 55%),
+      var(--bg);
+  }
+  .add-dialog button.swatch.selected {
+    box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent-strong);
+  }
+  .swatch.custom {
+    position: relative;
+    display: block;
+    width: 26px;
+    height: 26px;
+    box-sizing: border-box;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: conic-gradient(#ef4444, #f2b544, #22c55e, #06b6d4, #8b5cf6, #ec4899, #ef4444);
+    cursor: pointer;
+    overflow: hidden;
+  }
+  .swatch.custom:focus-within {
+    box-shadow: var(--ring);
+  }
+  .swatch.custom input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
   }
   .add-dialog button.danger {
     background: var(--danger-solid);

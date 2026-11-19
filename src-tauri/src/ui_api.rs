@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 use pingilot_core::ServiceId;
+use pingilot_core::appearance::Appearance;
 use pingilot_core::badges::sidebar_label;
 use pingilot_core::config::{
     Decision, Dnd, NotificationPrefs, PermissionKind, ResourcePolicy, ServiceConfig, Workspace,
@@ -51,6 +52,7 @@ pub struct ServiceSummary {
     pub unresponsive: bool,
     pub crash_limited: bool,
     pub enabled: bool,
+    pub appearance: Appearance,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -114,6 +116,7 @@ pub struct ServiceSettingsDto {
     pub name: String,
     pub notifications: NotificationPrefsDto,
     pub permissions: BTreeMap<PermissionKind, Decision>,
+    pub appearance: Appearance,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -192,6 +195,7 @@ fn summarize_service(
         unresponsive: rt.unresponsive,
         crash_limited: rt.crash_limited,
         enabled: svc.enabled,
+        appearance: svc.appearance.clone(),
     }
 }
 
@@ -484,6 +488,29 @@ pub fn get_diagnostics(state: State<'_, AppState>) -> Vec<DiagnosticsRow> {
         .collect()
 }
 
+/// Saves a service's custom icon and box background after validating them.
+/// Returns what was stored (normalised) so the dialog can show it.
+#[tauri::command]
+pub fn update_service_appearance(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: ServiceId,
+    appearance: Appearance,
+) -> Result<Appearance, String> {
+    let appearance = appearance.validated().map_err(|err| err.to_string())?;
+    let stored = appearance.clone();
+    let found = state.write_config(|config| {
+        config.services.iter_mut().find(|s| s.id == id).map(|svc| {
+            svc.appearance = appearance;
+        })
+    });
+    if found.is_none() {
+        return Err(format!("unknown service: {id}"));
+    }
+    let _ = app.emit("service-updated", id);
+    Ok(stored)
+}
+
 /// Pops up the native right-click menu for a rail service.
 #[tauri::command]
 pub async fn show_service_menu(app: AppHandle, id: ServiceId) -> Result<(), String> {
@@ -609,6 +636,7 @@ pub fn get_service_settings(
         name: svc.name.clone(),
         notifications: svc.notifications.into(),
         permissions: svc.permissions.clone(),
+        appearance: svc.appearance.clone(),
     })
 }
 
@@ -654,7 +682,7 @@ pub async fn reset_service_permissions(
     state: State<'_, AppState>,
     id: ServiceId,
 ) -> Result<ServiceSettingsDto, String> {
-    let (name, notifications, stored_keys) = {
+    let (name, notifications, stored_keys, appearance) = {
         let cfg = state.read_config();
         let svc = cfg
             .services
@@ -665,6 +693,7 @@ pub async fn reset_service_permissions(
             svc.name.clone(),
             svc.notifications.into(),
             svc.permissions.keys().copied().collect::<Vec<_>>(),
+            svc.appearance.clone(),
         )
     };
     state.reset_service_permissions(id);
@@ -691,6 +720,7 @@ pub async fn reset_service_permissions(
         name,
         notifications,
         permissions: BTreeMap::new(),
+        appearance,
     })
 }
 

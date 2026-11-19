@@ -29,6 +29,9 @@ export type ServiceLifecycle =
   | 'crashed'
   | 'disabled';
 
+import type { Appearance } from './appearance';
+export type { Appearance };
+
 export interface ServiceSummary {
   id: string;
   recipeId: string;
@@ -47,6 +50,7 @@ export interface ServiceSummary {
   /** Auto-reload budget (3 crashes in 10 min) is used up. */
   crashLimited: boolean;
   enabled: boolean;
+  appearance: Appearance;
 }
 
 export interface DiagnosticsRow {
@@ -115,6 +119,7 @@ export interface ServiceSettings {
   name: string;
   notifications: NotificationPrefs;
   permissions: Partial<Record<PermissionKind, PermissionDecision>>;
+  appearance: Appearance;
 }
 
 export interface PermissionPrompt {
@@ -308,4 +313,12 @@ export async function onServiceMenuEvents(
     listen<string>('confirm-remove-service', (event) => onConfirmRemove(event.payload)),
   ]);
   return () => unlisten.forEach((fn) => fn());
+}
+
+/** Save a service's custom icon and box background; returns what was stored. */
+export async function updateServiceAppearance(
+  id: string,
+  appearance: Appearance,
+): Promise<Appearance> {
+  return invoke<Appearance>('update_service_appearance', { id, appearance });
 }
