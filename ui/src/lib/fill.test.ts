@@ -4,7 +4,7 @@ import fillJs from '../../../src-tauri/inject/fill.js?raw';
 import loginDetectJs from '../../../src-tauri/inject/login-detect.js?raw';
 
 type Payload = {
-  host: string;
+  origin: string;
   username?: string | null;
   password?: string | null;
   otp?: string | null;
@@ -35,7 +35,7 @@ describe('fill.js', () => {
     for (const type of ['input', 'change']) {
       document.getElementById('p')!.addEventListener(type, () => seen.push(type));
     }
-    expect(runFill({ host: location.hostname, username: 'alice', password: 'hunter2' })).toBe(
+    expect(runFill({ origin: location.origin, username: 'alice', password: 'hunter2' })).toBe(
       'filled:username,password',
     );
     expect((document.getElementById('u') as HTMLInputElement).value).toBe('alice');
@@ -45,15 +45,27 @@ describe('fill.js', () => {
 
   it('refuses to run when the page is on another host than the one triggered', () => {
     document.body.innerHTML = '<input id="p" type="password" />';
-    expect(runFill({ host: 'somewhere-else.example', password: 'x' })).toBe('host-changed');
+    expect(runFill({ origin: 'https://somewhere-else.example', password: 'x' })).toBe('host-changed');
+    expect((document.getElementById('p') as HTMLInputElement).value).toBe('');
+  });
+
+  it('refuses a different scheme or port on the same host, and subframes', () => {
+    document.body.innerHTML = '<input id="p" type="password" />';
+    const other = location.origin.startsWith('https') ? location.origin.replace('https', 'http') : location.origin.replace('http', 'https');
+    expect(runFill({ origin: other, password: 'x' })).toBe('host-changed');
+    expect(runFill({ origin: `${location.origin}:9`, password: 'x' })).toBe('host-changed');
+    const top = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { value: {}, configurable: true });
+    expect(runFill({ origin: location.origin, password: 'x' })).toBe('subframe');
+    if (top) Object.defineProperty(window, 'top', top);
     expect((document.getElementById('p') as HTMLInputElement).value).toBe('');
   });
 
   it('fills only the field a step shows (Google email step, then password step)', () => {
     document.body.innerHTML = '<input id="e" type="email" />';
-    expect(runFill({ host: location.hostname, username: 'a@b.c', password: 'pw' })).toBe('filled:username');
+    expect(runFill({ origin: location.origin, username: 'a@b.c', password: 'pw' })).toBe('filled:username');
     document.body.innerHTML = '<input id="p" type="password" />';
-    expect(runFill({ host: location.hostname, username: 'a@b.c', password: 'pw' })).toBe('filled:password');
+    expect(runFill({ origin: location.origin, username: 'a@b.c', password: 'pw' })).toBe('filled:password');
   });
 
   it('skips hidden and disabled fields and picks the text input before the password', () => {
@@ -62,7 +74,7 @@ describe('fill.js', () => {
       <input id="off" type="text" disabled />
       <input id="login" type="text" />
       <input id="p" type="password" />`;
-    runFill({ host: location.hostname, username: 'bob', password: 'pw' });
+    runFill({ origin: location.origin, username: 'bob', password: 'pw' });
     expect((document.getElementById('decoy') as HTMLInputElement).value).toBe('');
     expect((document.getElementById('off') as HTMLInputElement).value).toBe('');
     expect((document.getElementById('login') as HTMLInputElement).value).toBe('bob');
@@ -70,29 +82,29 @@ describe('fill.js', () => {
 
   it('fills a one-time code field, by autocomplete hint or by name', () => {
     document.body.innerHTML = '<input id="c" autocomplete="one-time-code" />';
-    expect(runFill({ host: location.hostname, otp: '123456' })).toBe('filled:otp');
+    expect(runFill({ origin: location.origin, otp: '123456' })).toBe('filled:otp');
     expect((document.getElementById('c') as HTMLInputElement).value).toBe('123456');
     document.body.innerHTML = '<input id="c2" type="text" name="totp_code" />';
-    expect(runFill({ host: location.hostname, otp: '654321' })).toBe('filled:otp');
+    expect(runFill({ origin: location.origin, otp: '654321' })).toBe('filled:otp');
   });
 
   it('does nothing when there is nothing to fill, and submits only when asked', () => {
     document.body.innerHTML = '<p>No form here</p>';
-    expect(runFill({ host: location.hostname, password: 'x' })).toBe('nothing-to-fill');
+    expect(runFill({ origin: location.origin, password: 'x' })).toBe('nothing-to-fill');
 
     document.body.innerHTML = '<form id="f"><input type="text" /><input type="password" /></form>';
     const form = document.getElementById('f') as HTMLFormElement;
     const submit = vi.fn();
     form.requestSubmit = submit;
-    runFill({ host: location.hostname, username: 'a', password: 'b' });
+    runFill({ origin: location.origin, username: 'a', password: 'b' });
     expect(submit).not.toHaveBeenCalled();
-    runFill({ host: location.hostname, username: 'a', password: 'b', submit: true });
+    runFill({ origin: location.origin, username: 'a', password: 'b', submit: true });
     expect(submit).toHaveBeenCalledOnce();
   });
 
   it('writes secrets as values only, never into the markup', () => {
     document.body.innerHTML = '<input id="p" type="password" />';
-    runFill({ host: location.hostname, password: '"><script>x</script>' });
+    runFill({ origin: location.origin, password: '"><script>x</script>' });
     expect(document.body.innerHTML).not.toContain('script');
     expect((document.getElementById('p') as HTMLInputElement).value).toBe('"><script>x</script>');
   });

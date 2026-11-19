@@ -5,8 +5,10 @@
 (payload) => {
   'use strict';
 
-  const here = location.hostname.toLowerCase().replace(/\.$/, '');
-  if (here !== payload.host) return 'host-changed';
+  // Bound to the exact origin (scheme, host, port) the user acted on, and to the top frame:
+  // never fill after a redirect or into an embedded frame.
+  if (window.top !== window) return 'subframe';
+  if (location.origin !== payload.origin) return 'host-changed';
 
   const visible = (el) => {
     if (el.disabled || el.readOnly) return false;

@@ -239,6 +239,12 @@ pub fn match_logins<'a>(
         .collect()
 }
 
+/// `scheme://host[:port]` of a page address in the form `location.origin` reports it.
+pub fn origin_of(page_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(page_url.trim()).ok()?;
+    matches!(parsed.scheme(), "http" | "https").then(|| parsed.origin().ascii_serialization())
+}
+
 /// The host of a page address, lower case, for the host-changed check.
 pub fn host_of(page_url: &str) -> Option<String> {
     site(page_url).map(|s| s.host)
@@ -319,8 +325,9 @@ pub fn classify_failure(stderr: &str) -> OpFailure {
 
 /// What to put into the page.
 pub struct FillRequest<'a> {
-    /// Host the fill was triggered on; the script refuses to run anywhere else.
-    pub host: &'a str,
+    /// Origin (scheme, host, port) the fill was triggered on, from [`origin_of`]; the script
+    /// refuses to run on any other origin or in a subframe.
+    pub origin: &'a str,
     pub username: Option<&'a str>,
     pub password: Option<&'a str>,
     pub otp: Option<&'a str>,
@@ -333,7 +340,7 @@ pub struct FillRequest<'a> {
 pub fn fill_script(template: &str, request: &FillRequest<'_>) -> Zeroizing<String> {
     let payload = Zeroizing::new(
         serde_json::json!({
-            "host": request.host,
+            "origin": request.origin,
             "username": request.username,
             "password": request.password,
             "otp": request.otp,
@@ -567,6 +574,19 @@ mod tests {
     }
 
     #[test]
+    fn origin_matches_what_location_origin_reports() {
+        assert_eq!(
+            origin_of("https://Acme.Slack.com:443/x?y").as_deref(),
+            Some("https://acme.slack.com")
+        );
+        assert_eq!(
+            origin_of("http://localhost:8080/").as_deref(),
+            Some("http://localhost:8080")
+        );
+        assert_eq!(origin_of("javascript:alert(1)"), None);
+    }
+
+    #[test]
     fn host_of_lowercases_and_strips_the_trailing_dot() {
         assert_eq!(
             host_of("https://Acme.Slack.com./x").as_deref(),
@@ -616,7 +636,7 @@ mod tests {
         let script = fill_script(
             template,
             &FillRequest {
-                host: "acme.slack.com",
+                origin: "https://acme.slack.com",
                 username: Some("alice"),
                 password: Some(nasty),
                 otp: None,
@@ -630,7 +650,7 @@ mod tests {
         let json = &script[start..script.len() - 2];
         let back: Value = serde_json::from_str(json).unwrap();
         assert_eq!(back["password"], nasty);
-        assert_eq!(back["host"], "acme.slack.com");
+        assert_eq!(back["origin"], "https://acme.slack.com");
         assert_eq!(back["otp"], Value::Null);
         assert_eq!(back["submit"], false);
         // No raw newline or quote can end the string literal early.
