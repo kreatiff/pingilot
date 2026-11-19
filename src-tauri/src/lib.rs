@@ -5,9 +5,11 @@ mod app;
 mod badges;
 mod bridge;
 mod hotkey;
+mod location;
 mod notify;
 mod onepassword;
 mod perf;
+mod portability;
 mod recipes;
 mod scheduler;
 mod service_menu;
@@ -26,6 +28,7 @@ pub fn run() {
             app::focus_main(app)
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(hotkey::plugin())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -72,6 +75,14 @@ pub fn run() {
             ui_api::update_settings,
             ui_api::open_recipes_folder,
             ui_api::get_licenses,
+            portability::get_config_location,
+            portability::export_config,
+            portability::begin_import,
+            portability::begin_import_from_disk,
+            portability::cancel_import,
+            portability::apply_import,
+            portability::choose_config_location,
+            portability::set_config_location,
             ui_api::reorder_service,
             ui_api::remove_service,
         ])

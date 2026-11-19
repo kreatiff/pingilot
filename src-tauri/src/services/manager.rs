@@ -929,6 +929,18 @@ pub mod runtime {
         let _ = app_handle.emit("service-state-changed", id);
     }
 
+    /// An import changed these services' config: restart the ones that were open and fix the
+    /// state of the others. `was_loaded` lists the ids that had a webview before the import.
+    pub fn reconcile_imported(app_handle: &AppHandle, ids: &[(ServiceId, bool)]) {
+        let state = app_handle.state::<AppState>();
+        for (id, was_loaded) in ids {
+            let sink = event_sink(app_handle.clone());
+            with_manager(|m| m.reconcile_imported(&state, *id, *was_loaded, sink));
+        }
+        flush_side_effects(app_handle);
+        crate::badges::sync_shell_badges(app_handle);
+    }
+
     /// Remove a service from the UI (after the user confirmed).
     pub fn remove_service(app_handle: &AppHandle, id: ServiceId) {
         let state = app_handle.state::<AppState>();

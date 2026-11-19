@@ -63,6 +63,45 @@ impl<H: WebviewHost> ServiceManager<H> {
         Ok(())
     }
 
+    /// After an import changed `id`'s config: drop its old webview so the new URL, user agent
+    /// and scripts take effect, and bring its runtime state in line with the new `enabled` flag.
+    /// A service that was showing is shown again. Services that had no webview only get their
+    /// state fixed up.
+    pub fn reconcile_imported(
+        &mut self,
+        state: &AppState,
+        id: ServiceId,
+        was_loaded: bool,
+        on_event: HostEventSink,
+    ) {
+        let enabled = state
+            .read_config()
+            .services
+            .iter()
+            .find(|s| s.id == id)
+            .is_some_and(|s| s.enabled);
+        if !was_loaded {
+            state.set_lifecycle(
+                id,
+                if enabled {
+                    lifecycle::Lifecycle::Unloaded
+                } else {
+                    lifecycle::Lifecycle::Disabled
+                },
+            );
+            return;
+        }
+        let was_active = self.active == Some(id);
+        self.leave_service(state, id, on_event.clone());
+        self.drive(state, id, lifecycle::Event::Disable, on_event.clone());
+        if enabled {
+            self.drive(state, id, lifecycle::Event::Enable, on_event.clone());
+            if was_active {
+                self.activate(state, id, on_event);
+            }
+        }
+    }
+
     /// Remove a service from the config and close its webview. Its WebView2
     /// profile folder (logins, cookies) is left on disk.
     pub fn remove_service(
@@ -210,6 +249,29 @@ mod tests {
                 .set_service_enabled(&f.state, ServiceId::now_v7(), true, no_sink())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn reconciling_an_imported_active_service_restarts_and_reshows_it() {
+        let mut f = fixture();
+        f.manager
+            .reconcile_imported(&f.state, f.ids[0], true, no_sink());
+        assert!(f.manager.host.calls.contains(&HostCall::Close(f.ids[0])));
+        assert_eq!(f.manager.active, Some(f.ids[0]));
+        assert!(f.state.lifecycle(f.ids[0]).has_webview());
+    }
+
+    #[test]
+    fn reconciling_an_imported_service_that_became_disabled_closes_it() {
+        let mut f = fixture();
+        f.state.write_config(|c| c.services[1].enabled = false);
+        f.manager
+            .reconcile_imported(&f.state, f.ids[1], false, no_sink());
+        assert_eq!(f.state.lifecycle(f.ids[1]), Lifecycle::Disabled);
+        f.state.write_config(|c| c.services[1].enabled = true);
+        f.manager
+            .reconcile_imported(&f.state, f.ids[1], false, no_sink());
+        assert_eq!(f.state.lifecycle(f.ids[1]), Lifecycle::Unloaded);
     }
 
     #[test]

@@ -31,6 +31,18 @@
     updateSettings,
     openRecipesFolder,
     getLicenses,
+    getConfigLocation,
+    exportConfig,
+    beginImport,
+    beginImportFromDisk,
+    cancelImport,
+    applyImport,
+    chooseConfigLocation,
+    setConfigLocation,
+    onConfigChangedOnDisk,
+    onConfigImported,
+    type ConfigLocation,
+    type ImportPreview,
     uiReady,
     rankServices,
     getHotkeyStatus,
@@ -76,6 +88,8 @@
 
   let unlisten: UnlistenFn | null = null;
   let unlistenBrowser: UnlistenFn | null = null;
+  let unlistenDisk: UnlistenFn | null = null;
+  let unlistenImported: UnlistenFn | null = null;
   let unlistenM3: UnlistenFn | null = null;
   let unlistenShortcut: UnlistenFn | null = null;
   let unlistenMenu: UnlistenFn | null = null;
@@ -181,6 +195,7 @@
       permissionPrompts.length > 0 ||
       unresponsiveService !== null ||
       removeTarget !== null ||
+      importPreview !== null ||
       showSwitcher ||
       showSettings ||
       showDiagnostics;
@@ -240,9 +255,15 @@
         await syncModalState();
       },
     );
+    unlistenDisk = await onConfigChangedOnDisk(async () => {
+      if (importPreview) return;
+      diskChangeBanner = true;
+      await syncBannerInset();
+    });
+    unlistenImported = await onConfigImported(refresh);
     unlistenBrowser = await onBrowserProcessExited(async () => {
       browserExitedBanner = true;
-      await setTopInset(BANNER_HEIGHT);
+      await syncBannerInset();
     });
     unlistenM3 = await onM3Events(
       async (prompt) => {
@@ -265,13 +286,16 @@
     unlistenShortcut?.();
     unlistenMenu?.();
     unlistenBrowser?.();
+    unlistenDisk?.();
+    unlistenImported?.();
   });
 
   // Escape closes the dialogs that are safe to dismiss. A permission request
   // is never dismissed by accident: it needs an explicit Allow or Deny.
   function onWindowKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.defaultPrevented || currentPrompt) return;
-    if (removeTarget) void cancelRemove();
+    if (importPreview) void closeImport();
+    else if (removeTarget) void cancelRemove();
     else if (showSwitcher) void toggleSwitcher(false);
     else if (showSettings) void toggleSettings(false);
     else if (settingsService) void closeServiceSettings();
@@ -318,6 +342,7 @@
         settings = await getSettings();
         hotkeyText = settings.global_hotkey ?? '';
         hotkeyError = await getHotkeyStatus();
+        await loadConfigLocation();
       } catch (err) {
         settingsError = String(err);
       }
@@ -532,9 +557,149 @@
     await syncModalState();
   }
 
+  async function syncBannerInset() {
+    await setTopInset(browserExitedBanner || diskChangeBanner ? BANNER_HEIGHT : 0);
+  }
+
   async function dismissBrowserBanner() {
     browserExitedBanner = false;
-    await setTopInset(0);
+    await syncBannerInset();
+  }
+
+  // ---- Config export / import / location ---------------------------------
+  let configLocation = $state<ConfigLocation | null>(null);
+  let exportMachine = $state(false);
+  let configNote = $state<string | null>(null);
+  let diskChangeBanner = $state(false);
+  let importPreview = $state<ImportPreview | null>(null);
+  let importServiceIds = $state<string[]>([]);
+  let importGeneral = $state(true);
+  let importMachine = $state(false);
+  let importError = $state<string | null>(null);
+  let importFromDisk = $state(false);
+
+  const importNothingSelected = $derived(
+    importPreview !== null &&
+      importServiceIds.length === 0 &&
+      !(importGeneral && importPreview.general.length > 0) &&
+      !(importMachine && importPreview.machine.length > 0),
+  );
+
+  async function loadConfigLocation() {
+    try {
+      configLocation = await getConfigLocation();
+    } catch (err) {
+      configNote = String(err);
+    }
+  }
+
+  async function onExportConfig() {
+    configNote = null;
+    try {
+      const path = await exportConfig(exportMachine);
+      if (path) configNote = `Exported to ${path}`;
+    } catch (err) {
+      configNote = String(err);
+    }
+  }
+
+  function startReview(preview: ImportPreview, fromDisk: boolean) {
+    importPreview = preview;
+    importServiceIds = preview.services.map((s) => s.id);
+    importGeneral = true;
+    importMachine = false;
+    importError = null;
+    importFromDisk = fromDisk;
+    showSettings = false;
+    showAddForm = false;
+    settingsService = null;
+    showDiagnostics = false;
+    showSwitcher = false;
+    removeTarget = null;
+  }
+
+  async function onImportConfig() {
+    configNote = null;
+    try {
+      const preview = await beginImport();
+      if (!preview) return;
+      startReview(preview, false);
+      await syncModalState();
+    } catch (err) {
+      configNote = String(err);
+    }
+  }
+
+  async function onReviewDiskChange() {
+    diskChangeBanner = false;
+    await syncBannerInset();
+    try {
+      startReview(await beginImportFromDisk(), true);
+      await syncModalState();
+    } catch (err) {
+      importError = String(err);
+    }
+  }
+
+  async function onIgnoreDiskChange() {
+    diskChangeBanner = false;
+    await syncBannerInset();
+  }
+
+  async function closeImport() {
+    importPreview = null;
+    importError = null;
+    await cancelImport();
+    await syncModalState();
+  }
+
+  function toggleImportService(id: string, on: boolean) {
+    importServiceIds = on
+      ? [...importServiceIds, id]
+      : importServiceIds.filter((existing) => existing !== id);
+  }
+
+  async function confirmImport() {
+    if (!importPreview) return;
+    importError = null;
+    try {
+      const result = await applyImport({
+        serviceIds: importServiceIds,
+        generalSettings: importGeneral,
+        machineSettings: importMachine,
+      });
+      importPreview = null;
+      configNote = `Imported: ${result.added} added, ${result.updated} updated${
+        result.settingsApplied ? ', settings applied' : ''
+      }.`;
+      await refresh();
+      await syncModalState();
+      if (!importFromDisk) await toggleSettings(true);
+    } catch (err) {
+      importError = String(err);
+    }
+  }
+
+  async function onMoveConfig() {
+    configNote = null;
+    try {
+      const path = await chooseConfigLocation();
+      if (!path) return;
+      configLocation = await setConfigLocation(path);
+      configNote = `The config now lives in ${configLocation.path}. The old file was left where it was.`;
+    } catch (err) {
+      configNote = String(err);
+    }
+  }
+
+  async function onResetConfigLocation() {
+    configNote = null;
+    try {
+      configLocation = await setConfigLocation(null);
+      configNote = 'The config is back in the default location.';
+    } catch (err) {
+      configNote = String(err);
+    }
   }
 
   async function onReload(id: string) {
@@ -791,7 +956,132 @@
     </div>
   {/if}
 
-  {#if removeTarget}
+  {#if diskChangeBanner && !browserExitedBanner}
+    <div
+      class="banner"
+      role="status"
+      data-testid="disk-change-banner"
+      style:height="{BANNER_HEIGHT}px"
+    >
+      <span>The config file was changed outside Pingilot.</span>
+      <span class="banner-actions">
+        <button type="button" onclick={onReviewDiskChange}>Review changes</button>
+        <button type="button" onclick={onIgnoreDiskChange}>Ignore</button>
+      </span>
+    </div>
+  {/if}
+
+  {#if importPreview}
+    <div class="add-dialog import-dialog" role="dialog" aria-label="Import" data-testid="import-dialog">
+      <div class="dialog-header">
+        <h2>{importFromDisk ? 'Config changed outside Pingilot' : 'Import config'}</h2>
+        <button type="button" class="ghost" onclick={closeImport}>Cancel</button>
+      </div>
+      <p class="meta">
+        Choose what to bring in. Services are added or updated, never deleted. Sign-ins are not in
+        the file, so new services start signed out.
+      </p>
+
+      <div class="settings-section">
+        <h3>Services</h3>
+        {#if importPreview.services.length === 0}
+          <p class="meta">
+            No service changes{importPreview.unchangedServices > 0
+              ? ` (${importPreview.unchangedServices} already the same)`
+              : ''}.
+          </p>
+        {:else}
+          <ul class="import-list">
+            {#each importPreview.services as change (change.id)}
+              <li>
+                <label class="checkbox-row">
+                  <input
+                    type="checkbox"
+                    data-testid="import-service"
+                    checked={importServiceIds.includes(change.id)}
+                    onchange={(e) => toggleImportService(change.id, e.currentTarget.checked)}
+                  />
+                  <span>
+                    <strong>{change.name}</strong>
+                    <span class="tag" class:tag-new={change.kind === 'new'}>
+                      {change.kind === 'new' ? 'New' : 'Changed'}
+                    </span>
+                    {#if change.fields.length > 0}
+                      <span class="meta"> {change.fields.join(', ')}</span>
+                    {/if}
+                    {#if change.customCode}
+                      <span class="warn">Includes custom code that will run in this service.</span>
+                    {/if}
+                  </span>
+                </label>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+
+      <div class="settings-section">
+        <label class="checkbox-row">
+          <input
+            type="checkbox"
+            data-testid="import-general"
+            bind:checked={importGeneral}
+            disabled={importPreview.general.length === 0}
+          />
+          <span><strong>General settings</strong></span>
+        </label>
+        {#if importPreview.general.length === 0}
+          <p class="meta">Same as now.</p>
+        {:else}
+          <ul class="change-list" class:dim={!importGeneral}>
+            {#each importPreview.general as change (change.key)}
+              <li><span>{change.label}</span><span class="change">{change.from} &rarr; {change.to}</span></li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+
+      <div class="settings-section">
+        <label class="checkbox-row">
+          <input
+            type="checkbox"
+            data-testid="import-machine"
+            bind:checked={importMachine}
+            disabled={!importPreview.machineIncluded || importPreview.machine.length === 0}
+          />
+          <span><strong>Overwrite this computer's own settings</strong></span>
+        </label>
+        {#if !importPreview.machineIncluded}
+          <p class="meta">This file has none (it was exported without them).</p>
+        {:else if importPreview.machine.length === 0}
+          <p class="meta">Same as now.</p>
+        {:else}
+          <p class="meta">Start with Windows, hotkey and the memory limit belong to one computer. Off unless you tick this.</p>
+          <ul class="change-list" class:dim={!importMachine} data-testid="machine-changes">
+            {#each importPreview.machine as change (change.key)}
+              <li><span>{change.label}</span><span class="change">{change.from} &rarr; {change.to}</span></li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+
+      {#if importError}
+        <p class="error">{importError}</p>
+      {/if}
+      <div class="actions">
+        <button type="button" onclick={closeImport}>Cancel</button>
+        <button
+          type="button"
+          class="primary"
+          data-testid="import-confirm"
+          disabled={importNothingSelected}
+          onclick={confirmImport}
+        >
+          Import
+        </button>
+      </div>
+    </div>
+  {:else if removeTarget}
     <div class="add-dialog" role="alertdialog" aria-label="Remove service" data-testid="remove-dialog">
       <div class="dialog-header">
         <h2>Remove {removeTarget.name}?</h2>
@@ -1073,6 +1363,49 @@
               <input type="checkbox" bind:checked={settings.close_to_tray} onchange={saveSettings} />
               <span>Closing the window keeps Pingilot running in the tray</span>
             </label>
+            <div class="config-section" data-testid="config-section">
+              <h3>Config file</h3>
+              {#if configLocation}
+                <p class="meta config-path" data-testid="config-path">{configLocation.path}</p>
+                {#if configLocation.warning}
+                  <p class="error">{configLocation.warning}</p>
+                {/if}
+                {#if configLocation.source === 'flag'}
+                  <p class="meta">Set by the --config option; start without it to change it here.</p>
+                {/if}
+              {/if}
+              <div class="actions config-actions">
+                <button type="button" data-testid="export-config" onclick={onExportConfig}>
+                  Export...
+                </button>
+                <button type="button" data-testid="import-config" onclick={onImportConfig}>
+                  Import...
+                </button>
+                <button
+                  type="button"
+                  data-testid="move-config"
+                  disabled={configLocation?.source === 'flag'}
+                  onclick={onMoveConfig}
+                >
+                  Move config file...
+                </button>
+                {#if configLocation && configLocation.source === 'pointer'}
+                  <button type="button" onclick={onResetConfigLocation}>Use default location</button>
+                {/if}
+              </div>
+              <label class="checkbox-row">
+                <input type="checkbox" bind:checked={exportMachine} />
+                <span>Include this computer's own settings in the export</span>
+              </label>
+              <p class="meta">
+                The file holds your services and settings, not your sign-ins, and is not encrypted:
+                it lists your service addresses. To sync, move the config file into a folder that
+                OneDrive, Dropbox or Syncthing already syncs.
+              </p>
+              {#if configNote}
+                <p class="meta" data-testid="config-note">{configNote}</p>
+              {/if}
+            </div>
             <label class="field">
               <span>Theme</span>
               <select bind:value={settings.theme} onchange={saveSettings} data-testid="theme-select">
@@ -2154,6 +2487,68 @@
   .switcher-unread {
     font-size: 12px;
     color: var(--muted);
+  }
+  .banner-actions {
+    display: flex;
+    gap: 8px;
+  }
+  .config-section {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .config-path {
+    word-break: break-all;
+    user-select: text;
+  }
+  .config-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .import-dialog {
+    max-height: calc(100% - 80px);
+    overflow: auto;
+  }
+  .import-list,
+  .change-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .change-list li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13px;
+  }
+  .change-list.dim {
+    opacity: 0.5;
+  }
+  .change {
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+  }
+  .tag {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    margin-left: 6px;
+  }
+  .tag-new {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .warn {
+    display: block;
+    font-size: 12px;
+    color: var(--danger);
   }
   .licenses {
     margin: 10px 0 0;

@@ -47,8 +47,9 @@ fn service_area(window_width: f64, window_height: f64) -> Rect {
 
 pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     crate::notify::ensure_aumid_registered(app);
-    let config_path = app.path().app_data_dir()?.join("config.json");
-    app.manage(AppState::load(config_path));
+    let state = crate::portability::init_state(app)?;
+    app.manage(state);
+    crate::portability::start_watcher(app);
     crate::hotkey::init(app);
 
     let window = WindowBuilder::new(app, MAIN_WINDOW)

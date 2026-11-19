@@ -8,9 +8,9 @@
 //! something writes on every tick (M3 zoom).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant, SystemTime};
 
 use pingilot_core::ServiceId;
 use pingilot_core::badges::{Unread, parse_title, total as total_badges};
@@ -87,8 +87,19 @@ impl ServiceRuntime {
     }
 }
 
+/// Modified time and size of the config file, to tell our own writes from edits made by
+/// another program (a sync client, another Pingilot).
+type Fingerprint = (SystemTime, u64);
+
+fn fingerprint(path: &Path) -> Option<Fingerprint> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 pub struct AppState {
-    config_path: PathBuf,
+    config_path: RwLock<PathBuf>,
+    /// Fingerprint after our last read or write of the file.
+    last_seen: Mutex<Option<Fingerprint>>,
     config: RwLock<Config>,
     runtime: RwLock<HashMap<ServiceId, ServiceRuntime>>,
     pending_prompts: RwLock<Vec<PendingPermissionPrompt>>,
@@ -104,7 +115,15 @@ impl AppState {
     /// Load `config.json` (falling back to `.bak`, then to fresh, per
     /// `pingilot_core::config::load`), load bundled + user recipes, and seed
     /// runtime state for every configured service.
+    #[cfg(test)]
     pub fn load(config_path: PathBuf) -> Self {
+        let user_recipes_dir = config_path.parent().map(|dir| dir.join("recipes"));
+        Self::load_with_recipes(config_path, user_recipes_dir)
+    }
+
+    /// Like [`AppState::load`] with the user recipes folder given explicitly (it stays in the
+    /// app data folder when the config file lives somewhere else).
+    pub fn load_with_recipes(config_path: PathBuf, user_recipes_dir: Option<PathBuf>) -> Self {
         let loaded = match config::load(&config_path) {
             Ok(loaded) => loaded,
             Err(err) => {
@@ -143,10 +162,10 @@ impl AppState {
                 (svc.id, ServiceRuntime::new(state))
             })
             .collect();
-        let user_recipes_dir = config_path.parent().map(|dir| dir.join("recipes"));
         let recipes = RecipeCatalog::load(user_recipes_dir.as_deref());
         Self {
-            config_path,
+            last_seen: Mutex::new(fingerprint(&config_path)),
+            config_path: RwLock::new(config_path),
             config: RwLock::new(loaded.config),
             runtime: RwLock::new(runtime),
             pending_prompts: RwLock::new(Vec::new()),
@@ -167,10 +186,55 @@ impl AppState {
     pub fn write_config<R>(&self, f: impl FnOnce(&mut Config) -> R) -> R {
         let mut guard: RwLockWriteGuard<'_, Config> = recover(self.config.write());
         let result = f(&mut guard);
-        if let Err(err) = config::save(&self.config_path, &guard) {
+        let path = self.config_path();
+        if let Err(err) = config::save(&path, &guard) {
             tracing::error!(?err, "failed to save config.json");
         }
+        *recover(self.last_seen.lock()) = fingerprint(&path);
         result
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        recover(self.config_path.read()).clone()
+    }
+
+    /// Save the current config to `new_path` and use that file from now on. Refuses to overwrite
+    /// an existing file (`replace_existing` moves it aside first instead). The old file is left
+    /// where it is.
+    pub fn move_config_to(&self, new_path: &Path, replace_existing: bool) -> Result<(), String> {
+        if new_path.exists() {
+            if !replace_existing {
+                return Err(format!(
+                    "{} already exists; choose another name or import it instead",
+                    new_path.display()
+                ));
+            }
+            let secs = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or_default();
+            let aside = new_path.with_file_name(format!("config.old-{secs}.json"));
+            std::fs::rename(new_path, aside).map_err(|err| err.to_string())?;
+        }
+        let guard = recover(self.config.read());
+        config::save(new_path, &guard).map_err(|err| err.to_string())?;
+        *recover(self.config_path.write()) = new_path.to_path_buf();
+        *recover(self.last_seen.lock()) = fingerprint(new_path);
+        Ok(())
+    }
+
+    /// The config file changed on disk since we last read or wrote it, and its content differs
+    /// from what is in memory. Returns the path once per change.
+    pub fn poll_external_change(&self) -> Option<PathBuf> {
+        let path = self.config_path();
+        let now = fingerprint(&path)?;
+        if *recover(self.last_seen.lock()) == Some(now) {
+            return None;
+        }
+        // A half-written file fails to parse: leave `last_seen` alone and look again next time.
+        let on_disk = config::read_file(&path).ok()?;
+        *recover(self.last_seen.lock()) = Some(now);
+        (on_disk != *recover(self.config.read())).then_some(path)
     }
 
     pub fn runtime(&self, id: ServiceId) -> ServiceRuntime {
@@ -540,5 +604,75 @@ mod tests {
             Some(7)
         );
         assert!(state.list_permission_prompts().is_empty());
+    }
+
+    #[test]
+    fn moving_the_config_copies_it_and_refuses_to_overwrite() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = AppState::load(dir.path().join("config.json"));
+        state.write_config(|c| {
+            c.services
+                .push(ServiceConfig::new("custom", "A", "https://a.example"))
+        });
+
+        let target = dir.path().join("elsewhere").join("mine.json");
+        state.move_config_to(&target, false).expect("move");
+        assert_eq!(state.config_path(), target);
+        assert!(config::read_file(&target).expect("read").services.len() == 1);
+
+        // Later saves go to the new file.
+        state.write_config(|c| {
+            c.services
+                .push(ServiceConfig::new("custom", "B", "https://b.example"))
+        });
+        assert_eq!(config::read_file(&target).expect("read").services.len(), 2);
+
+        // An existing file is never overwritten, unless it is set aside first.
+        let other = dir.path().join("other.json");
+        std::fs::write(&other, "keep me").expect("write");
+        assert!(state.move_config_to(&other, false).is_err());
+        assert_eq!(std::fs::read_to_string(&other).expect("read"), "keep me");
+        assert_eq!(state.config_path(), target);
+        state.move_config_to(&other, true).expect("replace");
+        assert_eq!(config::read_file(&other).expect("read").services.len(), 2);
+        let aside = std::fs::read_dir(dir.path())
+            .expect("dir")
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("config.old-"));
+        assert!(aside, "the replaced file was kept");
+    }
+
+    #[test]
+    fn external_edits_are_detected_but_our_own_writes_are_not() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let state = AppState::load(path.clone());
+        assert_eq!(state.poll_external_change(), None);
+
+        state.write_config(|c| {
+            c.services
+                .push(ServiceConfig::new("custom", "A", "https://a.example"))
+        });
+        assert_eq!(state.poll_external_change(), None, "own write");
+
+        // Another program changes the file.
+        let mut other = state.read_config().clone();
+        other.services.push(ServiceConfig::new(
+            "custom",
+            "From elsewhere",
+            "https://x.example",
+        ));
+        config::save(&path, &other).expect("save");
+        assert_eq!(state.poll_external_change(), Some(path.clone()));
+        assert_eq!(state.poll_external_change(), None, "reported once");
+
+        // A half-written file is not reported and is looked at again later.
+        std::fs::write(&path, "{ \"services\": [").expect("write");
+        assert_eq!(state.poll_external_change(), None);
+        config::save(&path, &other).expect("save");
+        let _ = state.poll_external_change();
+        // Same content as memory after we adopt it: touching the file is not a change.
+        state.write_config(|c| *c = other.clone());
+        assert_eq!(state.poll_external_change(), None);
     }
 }

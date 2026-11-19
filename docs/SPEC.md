@@ -16,7 +16,7 @@ This spec is written for Claude Code to implement milestone by milestone. Each m
 - Show an unread count per service and aggregate the counts into the taskbar overlay icon and the tray icon.
 - Show native Windows toast notifications per service, with per-service mute, global do-not-disturb and content privacy.
 - Use less memory and CPU than Rambox: no bundled Chromium, and background services are throttled, suspended and hibernated on a schedule.
-- Run local-only: no account, no cloud sync, no telemetry, no analytics.
+- Run local-only: no account, no cloud sync, no telemetry, no analytics. (Keeping the config in a folder another tool syncs is allowed; see "Config portability".)
 - Define services as data (recipes), so adding a service needs no Rust changes.
 - Fill logins and one-time codes from 1Password on demand, and use 1Password passkeys through Windows 11.
 
@@ -705,6 +705,15 @@ Every service page is untrusted third-party code, and so is any recipe it runs. 
 - 1Password secrets follow the extra rules in Password manager: 1Password. They never cross the bridge, reach the UI webview, or appear in logs.
 
 Out of scope for v1: app lock with a master password, encrypted config, and protection against local malware that can already read the user's profile folder.
+
+## Config portability
+
+Added after M5 (see `docs/plans/config-portability.md`). Pingilot makes no network calls for this.
+
+- **Export / import**: a JSON file with `format: "pingilot-config"`, `version`, the services (ids kept) and the settings. Never sessions. `dnd` and `onepassword` are never included. Export can leave out machine-specific settings (start with Windows, start hidden, global hotkey, memory cap).
+- **Import** shows what will change before anything is applied. The user chooses which services (new and changed are listed), whether to apply general settings, and whether to also overwrite machine-specific settings (off by default, each changed value shown as old and new). Existing services with the same id are updated; others are added; nothing is deleted.
+- **Location**: `--config <path>` overrides a `location.json` pointer in the default data folder, which overrides the default. Changing it copies the current config and never overwrites an existing file.
+- **Folder sync**: pointing the location at a folder synced by another tool is the supported "sync". Pingilot polls the file every 5 s and, when it changed outside the app, offers the import review for it.
 
 ## Performance budgets
 

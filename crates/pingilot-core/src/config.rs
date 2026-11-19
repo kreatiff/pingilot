@@ -472,6 +472,12 @@ fn broken_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("config.broken-{secs}.json"))
 }
 
+/// Read and migrate a config file without touching it (no backup fallback, no
+/// renaming). For reading a file that is not ours to repair.
+pub fn read_file(path: &Path) -> Result<Config, ConfigError> {
+    read_and_migrate(path)
+}
+
 fn read_and_migrate(path: &Path) -> Result<Config, ConfigError> {
     let text = fs::read_to_string(path)?;
     let value: Value = serde_json::from_str(&text)?;

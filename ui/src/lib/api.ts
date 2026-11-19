@@ -376,3 +376,91 @@ export async function openRecipesFolder(): Promise<void> {
 export async function getLicenses(): Promise<string> {
   return invoke<string>('get_licenses');
 }
+
+// ---- Config portability ----------------------------------------------------
+
+export interface ConfigLocation {
+  path: string;
+  defaultPath: string;
+  source: 'default' | 'pointer' | 'flag';
+  warning: string | null;
+}
+
+export interface SettingChange {
+  key: string;
+  label: string;
+  from: string;
+  to: string;
+}
+
+export interface ServiceChange {
+  id: string;
+  name: string;
+  kind: 'new' | 'changed';
+  fields: string[];
+  customCode: boolean;
+}
+
+export interface ImportPreview {
+  services: ServiceChange[];
+  unchangedServices: number;
+  general: SettingChange[];
+  machine: SettingChange[];
+  machineIncluded: boolean;
+}
+
+export interface ImportSelection {
+  serviceIds: string[];
+  generalSettings: boolean;
+  machineSettings: boolean;
+}
+
+export interface ImportResult {
+  added: number;
+  updated: number;
+  settingsApplied: boolean;
+}
+
+export async function getConfigLocation(): Promise<ConfigLocation> {
+  return invoke<ConfigLocation>('get_config_location');
+}
+
+/** Opens a save dialog and writes the export; the path, or null when cancelled. */
+export async function exportConfig(includeMachineSettings: boolean): Promise<string | null> {
+  return invoke<string | null>('export_config', { includeMachineSettings });
+}
+
+/** Opens a file dialog; what importing the chosen file would change, or null when cancelled. */
+export async function beginImport(): Promise<ImportPreview | null> {
+  return invoke<ImportPreview | null>('begin_import');
+}
+
+/** Review the live config file (it changed outside Pingilot) as an import. */
+export async function beginImportFromDisk(): Promise<ImportPreview> {
+  return invoke<ImportPreview>('begin_import_from_disk');
+}
+
+export async function cancelImport(): Promise<void> {
+  await invoke('cancel_import');
+}
+
+export async function applyImport(selection: ImportSelection): Promise<ImportResult> {
+  return invoke<ImportResult>('apply_import', { selection });
+}
+
+export async function chooseConfigLocation(): Promise<string | null> {
+  return invoke<string | null>('choose_config_location');
+}
+
+/** Move the config file; a null path goes back to the default location. */
+export async function setConfigLocation(path: string | null): Promise<ConfigLocation> {
+  return invoke<ConfigLocation>('set_config_location', { path });
+}
+
+export async function onConfigChangedOnDisk(handler: () => void): Promise<UnlistenFn> {
+  return listen('config-changed-on-disk', handler);
+}
+
+export async function onConfigImported(handler: () => void): Promise<UnlistenFn> {
+  return listen('config-imported', handler);
+}
