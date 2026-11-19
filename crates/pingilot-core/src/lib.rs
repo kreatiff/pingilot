@@ -14,6 +14,10 @@ pub mod navigation;
 pub mod notify;
 pub mod recipe;
 pub mod scheduler;
+pub mod shortcuts;
+pub mod switcher;
+pub mod workspace;
+pub mod zoom;
 
 /// Service ids are UUID v7 (time-ordered).
 pub type ServiceId = uuid::Uuid;
