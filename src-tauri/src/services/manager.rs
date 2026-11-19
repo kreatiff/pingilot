@@ -197,7 +197,7 @@ pub mod runtime {
     use pingilot_core::ServiceId;
     use pingilot_core::host::{HostEvent, HostEventSink, Rect};
     use pingilot_win::host::Host;
-    use tauri::{AppHandle, Manager as _};
+    use tauri::{AppHandle, Emitter as _, Manager as _};
 
     use super::ServiceManager;
     use crate::state::AppState;
@@ -220,6 +220,7 @@ pub mod runtime {
         Rc::new(move |id: ServiceId, event: HostEvent| {
             let state = app_handle.state::<AppState>();
             with_manager(|manager| manager.handle_host_event(&state, id, event));
+            let _ = app_handle.emit("service-state-changed", id);
         })
     }
 
