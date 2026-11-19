@@ -397,6 +397,9 @@ export interface ServiceChange {
   id: string;
   name: string;
   kind: 'new' | 'changed';
+  recipe: string;
+  /** The address the service opens, shown so a lookalike is visible. */
+  url: string;
   fields: string[];
   customCode: boolean;
 }

@@ -979,7 +979,8 @@
       </div>
       <p class="meta">
         Choose what to bring in. Services are added or updated, never deleted. Sign-ins are not in
-        the file, so new services start signed out.
+        the file, so new services start signed out. Permissions you granted and shared sign-in
+        profiles are never imported.
       </p>
 
       <div class="settings-section">
@@ -1006,8 +1007,9 @@
                     <span class="tag" class:tag-new={change.kind === 'new'}>
                       {change.kind === 'new' ? 'New' : 'Changed'}
                     </span>
+                    <span class="meta import-url" data-testid="import-url">{change.url}</span>
                     {#if change.fields.length > 0}
-                      <span class="meta"> {change.fields.join(', ')}</span>
+                      <span class="meta">Changes: {change.fields.join(', ')}</span>
                     {/if}
                     {#if change.customCode}
                       <span class="warn">Includes custom code that will run in this service.</span>
@@ -2511,6 +2513,11 @@
   .import-dialog {
     max-height: calc(100% - 80px);
     overflow: auto;
+  }
+  .import-url {
+    display: block;
+    word-break: break-all;
+    user-select: text;
   }
   .import-list,
   .change-list {

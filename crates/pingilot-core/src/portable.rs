@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ServiceId;
-use crate::config::{Config, ServiceConfig, Settings, SettingsError, Workspace};
+use crate::config::{
+    Config, Decision, ProfileRef, ServiceConfig, Settings, SettingsError, Workspace,
+};
 
 pub const FORMAT: &str = "pingilot-config";
 pub const VERSION: u32 = 1;
@@ -42,6 +44,10 @@ const MACHINE_KEYS: &[(&str, &str)] = &[
 ];
 /// Never exported or imported: a runtime toggle and a local `op` path/account.
 const EXCLUDED_KEYS: &[&str] = &["dnd", "onepassword"];
+/// Service fields an import never changes. `permissions` (a file must not pre-grant camera,
+/// microphone or location) and `profile` (a file must not attach a service to an existing signed-in
+/// profile) stay as they are; new services get no permissions and their own profile.
+const NOT_IMPORTED_KEYS: &[&str] = &["id", "permissions", "profile"];
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum PortableError {
@@ -231,6 +237,9 @@ pub struct ServiceChange {
     pub id: ServiceId,
     pub name: String,
     pub kind: ChangeKind,
+    pub recipe: String,
+    /// The address the service will open, so a lookalike is visible before import.
+    pub url: String,
     /// Human labels of the fields that differ (empty for a new service).
     pub fields: Vec<String>,
     /// The imported service carries custom JavaScript or CSS.
@@ -318,6 +327,8 @@ pub fn preview(current: &Config, file: &PortableConfig) -> Result<ImportPreview,
                 id: incoming.id,
                 name: incoming.name.clone(),
                 kind: ChangeKind::New,
+                recipe: incoming.recipe_id.clone(),
+                url: incoming.url.clone(),
                 fields: Vec::new(),
                 custom_code: carries_code,
             });
@@ -328,7 +339,9 @@ pub fn preview(current: &Config, file: &PortableConfig) -> Result<ImportPreview,
             .as_object()
             .into_iter()
             .flatten()
-            .filter(|(key, value)| key.as_str() != "id" && old.get(key.as_str()) != Some(value))
+            .filter(|(key, value)| {
+                !NOT_IMPORTED_KEYS.contains(&key.as_str()) && old.get(key.as_str()) != Some(value)
+            })
             .map(|(key, _)| key)
             .collect();
         if differing.is_empty() {
@@ -342,6 +355,8 @@ pub fn preview(current: &Config, file: &PortableConfig) -> Result<ImportPreview,
             id: incoming.id,
             name: incoming.name.clone(),
             kind: ChangeKind::Changed,
+            recipe: incoming.recipe_id.clone(),
+            url: incoming.url.clone(),
             fields: differing.iter().map(|k| field_label(k)).collect(),
             custom_code: carries_code && code_changed,
         });
@@ -405,10 +420,18 @@ pub fn apply_services(
     let mut applied = AppliedServices::default();
     for incoming in file.services.iter().filter(|s| selected.contains(&s.id)) {
         if let Some(existing) = config.services.iter_mut().find(|s| s.id == incoming.id) {
-            *existing = incoming.clone();
+            let mut replacement = incoming.clone();
+            replacement.permissions = existing.permissions.clone();
+            replacement.profile = existing.profile.clone();
+            *existing = replacement;
             applied.updated.push(incoming.id);
         } else {
-            config.services.push(incoming.clone());
+            let mut service = incoming.clone();
+            service.profile = ProfileRef::Own;
+            service
+                .permissions
+                .retain(|_, decision| *decision == Decision::Deny);
+            config.services.push(service);
             match config.workspaces.first_mut() {
                 Some(workspace) => workspace.service_ids.push(incoming.id),
                 None => {
@@ -674,5 +697,69 @@ mod tests {
         apply_services(&mut config, &file, &[added.id]);
         assert_eq!(config.workspaces.len(), 1);
         assert_eq!(config.workspaces[0].service_ids, [added.id]);
+    }
+
+    #[test]
+    fn a_file_cannot_grant_permissions_or_pick_an_existing_profile() {
+        use crate::config::PermissionKind;
+
+        // An existing service keeps its own grants and profile when a file updates it.
+        let mut existing = service("Meet", "https://meet.example");
+        existing
+            .permissions
+            .insert(PermissionKind::Camera, Decision::Allow);
+        existing.profile = ProfileRef::Shared("work".into());
+        let mut config = config_with(vec![existing.clone()]);
+
+        let mut update = existing.clone();
+        update.name = "Meet 2".into();
+        update.permissions.clear();
+        update.profile = ProfileRef::Own;
+        // A new service from the file tries to pre-grant things and join a signed-in profile.
+        let mut fresh = service("Fresh", "https://fresh.example");
+        fresh
+            .permissions
+            .insert(PermissionKind::Microphone, Decision::Allow);
+        fresh
+            .permissions
+            .insert(PermissionKind::Geolocation, Decision::Deny);
+        fresh.profile = ProfileRef::Shared("work".into());
+        let file = PortableConfig {
+            services: vec![update, fresh.clone()],
+            ..PortableConfig::default()
+        };
+
+        let shown = preview(&config, &file).unwrap();
+        let changed = shown
+            .services
+            .iter()
+            .find(|c| c.kind == ChangeKind::Changed)
+            .unwrap();
+        assert_eq!(
+            changed.fields,
+            ["name"],
+            "permissions and profile are not part of the diff"
+        );
+        assert_eq!(changed.url, "https://meet.example");
+
+        apply_services(&mut config, &file, &[existing.id, fresh.id]);
+        let kept = config
+            .services
+            .iter()
+            .find(|s| s.id == existing.id)
+            .unwrap();
+        assert_eq!(kept.name, "Meet 2");
+        assert_eq!(
+            kept.permissions.get(&PermissionKind::Camera),
+            Some(&Decision::Allow)
+        );
+        assert_eq!(kept.profile, ProfileRef::Shared("work".into()));
+        let added = config.services.iter().find(|s| s.id == fresh.id).unwrap();
+        assert_eq!(added.profile, ProfileRef::Own);
+        assert_eq!(added.permissions.len(), 1);
+        assert_eq!(
+            added.permissions.get(&PermissionKind::Geolocation),
+            Some(&Decision::Deny)
+        );
     }
 }

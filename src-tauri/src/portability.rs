@@ -117,11 +117,49 @@ fn read_portable(path: &Path) -> Result<PortableConfig, String> {
     PortableConfig::parse(&text).map_err(|err| err.to_string())
 }
 
+/// An imported service must be a plain web address ("custom") or one of the recipes installed on
+/// this computer, and a recipe service must point where the recipe says (its team id fills the
+/// address) unless the recipe allows a custom address. Otherwise a file could dress a lookalike
+/// site up as Slack and have it picked up as that recipe's trusted service.
+fn check_recipes(state: &AppState, file: &PortableConfig) -> Result<(), String> {
+    for service in &file.services {
+        if service.recipe_id == "custom" {
+            continue;
+        }
+        let name = &service.name;
+        let recipe = state.recipes().get(&service.recipe_id).ok_or_else(|| {
+            format!(
+                "\"{name}\" uses the recipe \"{}\", which is not installed on this computer",
+                service.recipe_id
+            )
+        })?;
+        if recipe.manifest.config.has_custom_url {
+            continue;
+        }
+        let expected = recipe
+            .manifest
+            .resolve_url(service.team_id.as_deref())
+            .map_err(|err| format!("\"{name}\": {err}"))?;
+        let same = |a: &str, b: &str| match (url::Url::parse(a), url::Url::parse(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        if !same(&expected, &service.url) {
+            return Err(format!(
+                "\"{name}\" does not open the address its {} recipe uses ({expected})",
+                service.recipe_id
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn stage(
     state: &AppState,
     pending: &PendingImport,
     file: PortableConfig,
 ) -> Result<ImportPreview, String> {
+    check_recipes(state, &file)?;
     let preview = portable::preview(&state.read_config(), &file).map_err(|err| err.to_string())?;
     *lock(&pending.0) = Some(file);
     Ok(preview)
@@ -296,4 +334,53 @@ pub fn set_config_location(
         warning: None,
     };
     Ok(location.snapshot())
+}
+
+#[cfg(test)]
+mod tests {
+    use pingilot_core::config::ServiceConfig;
+
+    use super::*;
+
+    fn state() -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = AppState::load(dir.path().join("config.json"));
+        (dir, state)
+    }
+
+    fn file_with(service: ServiceConfig) -> PortableConfig {
+        PortableConfig {
+            services: vec![service],
+            ..PortableConfig::default()
+        }
+    }
+
+    #[test]
+    fn recipe_services_must_use_the_recipes_address() {
+        let (_dir, state) = state();
+
+        let mut slack = ServiceConfig::new("slack", "Work", "https://acme.slack.com/");
+        slack.team_id = Some("acme".into());
+        assert!(check_recipes(&state, &file_with(slack.clone())).is_ok());
+
+        slack.url = "https://acme.slack.com.evil.example/".into();
+        let err = check_recipes(&state, &file_with(slack.clone())).expect_err("lookalike");
+        assert!(err.contains("does not open the address"), "{err}");
+
+        slack.team_id = None;
+        assert!(
+            check_recipes(&state, &file_with(slack)).is_err(),
+            "needs its team id"
+        );
+
+        let unknown = ServiceConfig::new("not-installed", "X", "https://x.example");
+        assert!(
+            check_recipes(&state, &file_with(unknown))
+                .expect_err("unknown")
+                .contains("not installed")
+        );
+
+        let custom = ServiceConfig::new("custom", "Any", "https://anything.example");
+        assert!(check_recipes(&state, &file_with(custom)).is_ok());
+    }
 }
