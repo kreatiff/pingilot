@@ -408,6 +408,7 @@ A recipe is a folder that tells Pingilot how to load a service and read its unre
   "userAgent": "Mozilla/5.0 ... Edg/142.0.0.0",
   "internalHosts": ["*.slack.com", "slack-edge.com"],
   "authPopupHosts": ["accounts.google.com", "login.microsoftonline.com"],
+  "authPopupReturnsToService": true,
   "badgeFromTitle": true,
   "defaultResources": "KeepAlive"
 }
@@ -534,6 +535,8 @@ Set `SavesInProfile` to false where the runtime supports it. A Settings page lis
 | `authPopupHosts` (recipe) or the default list: `accounts.google.com`, `login.microsoftonline.com`, `login.live.com`, `appleid.apple.com`, `github.com/login`, `*.okta.com` | Popup window in the same environment and profile, set as the request's `NewWindow` so `window.opener` works (Tauri `on_new_window` with `NewWindowResponse::Create`) |
 | `internalHosts` (recipe) or the service's own host | Popup window in the same profile, unless `links` is `AlwaysExternal` |
 | anything else | Default browser via `tauri-plugin-opener`, unless `links` is `AlwaysInternal` |
+
+`authPopupReturnsToService` (recipe, default false; set for Gmail, Google Calendar and Google Chat): when an auth popup navigates to the service's own host (Google's "Sign in" link ends on `mail.google.com`), the host cancels that navigation, closes the popup and loads the URL in the service webview, so the signed-in app appears in the service instead of a stray window. Leave it off for OAuth popups that talk to `window.opener`.
 
 **Top-level navigation** (`NavigationStarting`)
 

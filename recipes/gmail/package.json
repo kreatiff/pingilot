@@ -9,6 +9,7 @@
   },
   "pingilot": {
     "authPopupHosts": ["accounts.google.com"],
+    "authPopupReturnsToService": true,
     "badgeFromTitle": true
   }
 }

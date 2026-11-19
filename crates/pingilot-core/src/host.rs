@@ -86,6 +86,11 @@ pub enum HostEvent {
     AudibleChanged {
         audible: bool,
     },
+    /// A sign-in popup navigated to the service's own host and was closed by
+    /// the host; the manager loads `url` in the service webview.
+    AuthPopupLanded {
+        url: String,
+    },
 }
 
 /// `create`'s event callback. `Rc`, not `Arc`, and deliberately not `Send`:
@@ -122,6 +127,8 @@ pub struct WebviewSpec {
     pub links: LinkHandling,
     pub internal_hosts: Vec<String>,
     pub auth_popup_hosts: Vec<String>,
+    /// See `PingilotExt::auth_popup_returns_to_service`.
+    pub auth_popup_returns_to_service: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -160,6 +167,10 @@ pub trait WebviewHost {
     }
     /// DevTools for one service (debug builds only; the caller checks).
     fn open_devtools(&mut self, _id: ServiceId) -> Result<(), HostError> {
+        Ok(())
+    }
+    /// Navigate the service's main webview to `url`.
+    fn navigate(&mut self, _id: ServiceId, _url: &str) -> Result<(), HostError> {
         Ok(())
     }
     fn execute_script(&mut self, id: ServiceId, js: &str) -> Result<(), HostError>;
@@ -255,6 +266,7 @@ mod fake {
         History(ServiceId, bool),
         SetZoom(ServiceId, f64),
         OpenDevTools(ServiceId),
+        Navigate(ServiceId, String),
     }
 
     /// Records every call. `suspend_succeeds` controls what `try_suspend` returns.
@@ -382,6 +394,11 @@ mod fake {
         fn set_zoom(&mut self, id: ServiceId, zoom: f64) -> Result<(), HostError> {
             self.require(id)?;
             self.calls.push(HostCall::SetZoom(id, zoom));
+            Ok(())
+        }
+        fn navigate(&mut self, id: ServiceId, url: &str) -> Result<(), HostError> {
+            self.require(id)?;
+            self.calls.push(HostCall::Navigate(id, url.to_string()));
             Ok(())
         }
         fn open_devtools(&mut self, id: ServiceId) -> Result<(), HostError> {
@@ -517,6 +534,7 @@ mod tests {
             links: LinkHandling::Default,
             internal_hosts: vec![],
             auth_popup_hosts: vec![],
+            auth_popup_returns_to_service: false,
         };
         let received = Rc::new(RefCell::new(Vec::new()));
         let recorder = received.clone();
@@ -549,6 +567,7 @@ mod tests {
             links: LinkHandling::Default,
             internal_hosts: vec![],
             auth_popup_hosts: vec![],
+            auth_popup_returns_to_service: false,
         }
     }
 

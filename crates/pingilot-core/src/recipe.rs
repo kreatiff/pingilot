@@ -74,6 +74,10 @@ pub struct PingilotExt {
     pub user_agent: Option<String>,
     pub internal_hosts: Vec<String>,
     pub auth_popup_hosts: Vec<String>,
+    /// The sign-in popup ends on the service's own host (Google's "Sign in"
+    /// link): close it and load that page in the service webview instead.
+    /// Leave off for OAuth popups that talk to `window.opener`.
+    pub auth_popup_returns_to_service: bool,
     pub badge_from_title: bool,
     pub default_resources: Option<ResourcePolicyName>,
 }

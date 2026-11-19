@@ -33,8 +33,8 @@ use pingilot_core::host::{
     ProcessMemorySnapshot, Rect, WebviewHost, WebviewSpec,
 };
 use pingilot_core::navigation::{
-    NewWindowAction, PermissionResolution, TopLevelNavAction, classify_new_window,
-    classify_top_level_navigation, resolve_permission as eval_permission,
+    NewWindowAction, PermissionResolution, TopLevelNavAction, auth_popup_landing,
+    classify_new_window, classify_top_level_navigation, resolve_permission as eval_permission,
 };
 use pingilot_core::shortcuts::{self, Modifiers, Shortcut};
 use tracing::warn;
@@ -266,6 +266,7 @@ impl WebviewHost for Host {
             links: spec.links,
             internal_hosts: spec.internal_hosts.clone(),
             auth_popup_hosts: spec.auth_popup_hosts.clone(),
+            auth_popup_returns_to_service: spec.auth_popup_returns_to_service,
             environment: self.environment.borrow().clone(),
             next_id: self.next_id.clone(),
             perm_state,
@@ -488,6 +489,17 @@ impl WebviewHost for Host {
         unsafe {
             let webview = controller.CoreWebView2().map_err(platform_err)?;
             webview.OpenDevToolsWindow().map_err(platform_err)
+        }
+    }
+
+    fn navigate(&mut self, id: ServiceId, url: &str) -> Result<(), HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let controller = entry.controller.as_ref().ok_or(HostError::NotFound)?;
+        // SAFETY: see above.
+        unsafe {
+            let webview = controller.CoreWebView2().map_err(platform_err)?;
+            webview.Navigate(&HSTRING::from(url)).map_err(platform_err)
         }
     }
 
@@ -743,6 +755,7 @@ struct NewController {
     links: LinkHandling,
     internal_hosts: Vec<String>,
     auth_popup_hosts: Vec<String>,
+    auth_popup_returns_to_service: bool,
     environment: ICoreWebView2Environment10,
     next_id: Rc<Cell<u64>>,
     perm_state: Rc<RefCell<LivePermissionState>>,
@@ -788,6 +801,7 @@ fn setup_new_controller(
         links,
         internal_hosts,
         auth_popup_hosts,
+        auth_popup_returns_to_service,
         environment,
         next_id,
         perm_state,
@@ -897,6 +911,7 @@ fn setup_new_controller(
             links,
             internal_hosts,
             auth_popup_hosts,
+            returns_to_service: auth_popup_returns_to_service,
             environment,
             perm_ctx,
             on_event: on_event.clone(),
@@ -1237,6 +1252,7 @@ struct NewWindowCtx {
     links: LinkHandling,
     internal_hosts: Vec<String>,
     auth_popup_hosts: Vec<String>,
+    returns_to_service: bool,
     environment: ICoreWebView2Environment10,
     perm_ctx: PermissionCtx,
     on_event: HostEventSink,
@@ -1270,7 +1286,9 @@ fn make_new_window_handler(
                         args.SetHandled(true)?;
                         (ctx.on_event)(ctx.id, HostEvent::ExternalNavigationRequested { uri });
                     }
-                    NewWindowAction::AuthPopup | NewWindowAction::InAppPopup => {
+                    popup_kind @ (NewWindowAction::AuthPopup | NewWindowAction::InAppPopup) => {
+                        let lands_in_service =
+                            popup_kind == NewWindowAction::AuthPopup && ctx.returns_to_service;
                         let deferral = args.GetDeferral()?;
                         let (mut w, mut h) = (860i32, 720i32);
                         if let Ok(features) = args.WindowFeatures() {
@@ -1343,6 +1361,35 @@ fn make_new_window_handler(
                                         popup_ctx.on_event.clone(),
                                     );
                                     let _ = popup_wv.add_NavigationStarting(&nav_h, &mut tok);
+                                    if lands_in_service {
+                                        let land_ctx = popup_ctx.clone();
+                                        let land_h = NavigationStartingEventHandler::create(
+                                            Box::new(move |_sender, args| {
+                                                let Some(args) = args else {
+                                                    return Ok(());
+                                                };
+                                                let mut raw = windows::core::PWSTR::null();
+                                                if args.Uri(&mut raw).is_ok() {
+                                                    let uri = take_pwstr(raw);
+                                                    if auth_popup_landing(
+                                                        &uri,
+                                                        &land_ctx.service_url,
+                                                        &land_ctx.internal_hosts,
+                                                        &land_ctx.auth_popup_hosts,
+                                                    ) {
+                                                        let _ = args.SetCancel(true);
+                                                        let _ = DestroyWindow(popup_hwnd);
+                                                        (land_ctx.on_event)(
+                                                            land_ctx.id,
+                                                            HostEvent::AuthPopupLanded { url: uri },
+                                                        );
+                                                    }
+                                                }
+                                                Ok(())
+                                            }),
+                                        );
+                                        let _ = popup_wv.add_NavigationStarting(&land_h, &mut tok);
+                                    }
                                     let perm_h =
                                         make_permission_handler(popup_ctx.perm_ctx.clone());
                                     let _ = popup_wv.add_PermissionRequested(&perm_h, &mut tok);

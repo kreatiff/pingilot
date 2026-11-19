@@ -144,6 +144,41 @@ pub fn classify_new_window(
     }
 }
 
+/// Whether a navigation inside a sign-in popup has reached the service itself
+/// (its own host or a recipe internal host, and not an auth host). The host then
+/// closes the popup and loads the URL in the service webview.
+pub fn auth_popup_landing(
+    target_url: &str,
+    service_url: &str,
+    recipe_internal_hosts: &[String],
+    recipe_auth_popup_hosts: &[String],
+) -> bool {
+    let Ok(parsed) = Url::parse(target_url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    if DEFAULT_AUTH_POPUP_HOSTS
+        .iter()
+        .copied()
+        .chain(recipe_auth_popup_hosts.iter().map(String::as_str))
+        .any(|pat| url_matches_pattern(&parsed, pat))
+    {
+        return false;
+    }
+    let service_host = Url::parse(service_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string));
+    service_host.as_deref().is_some_and(|sh| {
+        parsed
+            .host_str()
+            .is_some_and(|th| th.eq_ignore_ascii_case(sh))
+    }) || recipe_internal_hosts
+        .iter()
+        .any(|pat| url_matches_pattern(&parsed, pat))
+}
+
 fn url_matches_pattern(url: &Url, pattern: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
@@ -173,6 +208,55 @@ fn host_matches(host: &str, pattern: &str) -> bool {
             && host[host.len() - dot_suffix.len()..].eq_ignore_ascii_case(&dot_suffix);
     }
     host.eq_ignore_ascii_case(pattern)
+}
+
+#[cfg(test)]
+mod landing_tests {
+    use super::auth_popup_landing as landing;
+
+    const SVC: &str = "https://mail.google.com";
+
+    #[test]
+    fn lands_on_the_service_host_but_not_on_auth_hosts() {
+        let none: &[String] = &[];
+        assert!(landing(
+            "https://mail.google.com/mail/u/0/",
+            SVC,
+            none,
+            none
+        ));
+        assert!(landing("HTTPS://MAIL.GOOGLE.COM/", SVC, none, none));
+        // Still signing in: accounts.google.com is an auth host.
+        assert!(!landing(
+            "https://accounts.google.com/v3/signin",
+            SVC,
+            none,
+            none
+        ));
+        // Other hosts, non-web schemes and junk never count.
+        assert!(!landing("https://example.com/", SVC, none, none));
+        assert!(!landing("javascript:alert(1)", SVC, none, none));
+        assert!(!landing("about:blank", SVC, none, none));
+        assert!(!landing("not a url", SVC, none, none));
+    }
+
+    #[test]
+    fn recipe_hosts_are_honoured() {
+        let internal = vec!["*.google.com".to_string()];
+        let auth = vec!["sso.example.com".to_string()];
+        assert!(landing(
+            "https://www.google.com/gmail/",
+            SVC,
+            &internal,
+            &auth
+        ));
+        assert!(!landing(
+            "https://sso.example.com/login",
+            "https://sso.example.com",
+            &internal,
+            &auth
+        ));
+    }
 }
 
 #[cfg(test)]

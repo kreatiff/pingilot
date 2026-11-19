@@ -313,6 +313,19 @@ impl<H: WebviewHost> ServiceManager<H> {
                 tracing::debug!(?id, "ServiceManager: popup window opened");
                 Vec::new()
             }
+            HostEvent::AuthPopupLanded { url } => {
+                // The sign-in popup finished on the service's own host. Web URLs only.
+                if url::Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
+                    tracing::debug!(
+                        ?id,
+                        "ServiceManager: sign-in popup landed, loading in service"
+                    );
+                    if let Err(err) = self.host.navigate(id, &url) {
+                        tracing::warn!(?err, "ServiceManager: navigate after sign-in failed");
+                    }
+                }
+                Vec::new()
+            }
             HostEvent::ExternalNavigationRequested { uri } => {
                 if let Some(scheme) = allowed_external_scheme(&uri) {
                     tracing::debug!(?id, scheme = %scheme, "nav: external open queued");
@@ -604,6 +617,9 @@ impl<H: WebviewHost> ServiceManager<H> {
                 .and_then(|r| r.manifest.pingilot.as_ref())
                 .map(|p| p.auth_popup_hosts.clone())
                 .unwrap_or_default(),
+            auth_popup_returns_to_service: recipe
+                .and_then(|r| r.manifest.pingilot.as_ref())
+                .is_some_and(|p| p.auth_popup_returns_to_service),
         })
     }
 }
@@ -1092,6 +1108,52 @@ mod tests {
         manager.startup(&state, no_sink());
 
         assert_eq!(manager.active, Some(b.id));
+    }
+
+    #[test]
+    fn sign_in_popup_landing_navigates_the_service_webview() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let a = service(true);
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = vec![a.id];
+            cfg.workspaces.push(ws);
+            cfg.services.push(a.clone());
+            pingilot_core::config::save(&path, &cfg).expect("save");
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+        manager.activate(&state, a.id, no_sink());
+
+        manager.handle_host_event(
+            &state,
+            a.id,
+            HostEvent::AuthPopupLanded {
+                url: "https://mail.google.com/mail/u/0/".into(),
+            },
+        );
+        manager.handle_host_event(
+            &state,
+            a.id,
+            HostEvent::AuthPopupLanded {
+                url: "javascript:alert(1)".into(),
+            },
+        );
+        let navs: Vec<_> = manager
+            .host
+            .calls
+            .iter()
+            .filter(|c| matches!(c, HostCall::Navigate(..)))
+            .collect();
+        assert_eq!(
+            navs,
+            vec![&HostCall::Navigate(
+                a.id,
+                "https://mail.google.com/mail/u/0/".into()
+            )]
+        );
     }
 
     #[test]

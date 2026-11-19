@@ -9,6 +9,7 @@
     "hasIndirectMessages": false
   },
   "pingilot": {
-    "authPopupHosts": ["accounts.google.com"]
+    "authPopupHosts": ["accounts.google.com"],
+    "authPopupReturnsToService": true
   }
 }
