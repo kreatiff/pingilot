@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Keys test</title>
+    <style>
+      body { font: 14px system-ui, sans-serif; margin: 24px; }
+      #log { font-family: ui-monospace, monospace; white-space: pre; min-height: 12em; border: 1px solid #ccc; padding: 8px; }
+      .hint { color: #555; }
+    </style>
+  </head>
+  <body>
+    <h1>Keys test</h1>
+    <p class="hint">
+      Used by M5. Click here, then press keys. Every keydown the page receives is logged.
+      Pingilot shortcuts (Ctrl+1..9, Ctrl+Tab, Ctrl+R, F5, Alt+Left, Ctrl+=, Ctrl+Shift+K, ...) must
+      <strong>not</strong> appear. Everything else (Ctrl+K, Ctrl+C, letters, Ctrl+\) must.
+    </p>
+    <input id="field" placeholder="type here" autofocus />
+    <div id="log" tabindex="0"></div>
+    <script>
+      const log = document.getElementById('log');
+      document.addEventListener('keydown', (e) => {
+        const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift'].filter(Boolean);
+        log.textContent = [...mods, e.key].join('+') + (e.repeat ? ' (repeat)' : '') + '\n' + log.textContent;
+      });
+    </script>
+  </body>
+</html>

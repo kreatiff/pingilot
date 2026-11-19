@@ -482,6 +482,12 @@ pub fn get_diagnostics(state: State<'_, AppState>) -> Vec<DiagnosticsRow> {
         .collect()
 }
 
+/// Why the global hotkey is not registered, or `None` when it is (or is off).
+#[tauri::command]
+pub fn get_hotkey_status(status: State<'_, crate::hotkey::HotkeyStatus>) -> Option<String> {
+    status.error()
+}
+
 #[tauri::command]
 pub fn get_dnd(state: State<'_, AppState>) -> DndDto {
     state.read_config().settings.dnd.into()

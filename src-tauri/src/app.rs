@@ -49,6 +49,7 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     crate::notify::ensure_aumid_registered(app);
     let config_path = app.path().app_data_dir()?.join("config.json");
     app.manage(AppState::load(config_path));
+    crate::hotkey::init(app);
 
     let window = WindowBuilder::new(app, MAIN_WINDOW)
         .title("Pingilot")

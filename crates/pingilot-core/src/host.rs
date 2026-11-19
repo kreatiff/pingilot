@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use crate::ServiceId;
 use crate::config::{Decision, LinkHandling, PermissionKind};
+use crate::shortcuts::Shortcut;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProcessFailedKind {
@@ -21,6 +22,10 @@ pub enum ProcessFailedKind {
 pub enum GlobalHostEvent {
     PowerResume,
     BrowserProcessExited,
+    /// A shortcut from `shortcuts::from_key` was pressed while focus was in any
+    /// webview (a service page or the sidebar). The host has already hidden the
+    /// key from the page.
+    Shortcut(Shortcut),
 }
 
 pub type GlobalEventSink = Rc<dyn Fn(GlobalHostEvent)>;
@@ -141,6 +146,22 @@ pub trait WebviewHost {
     fn try_suspend(&mut self, id: ServiceId) -> Result<bool, HostError>;
     fn resume(&mut self, id: ServiceId) -> Result<(), HostError>;
     fn reload(&mut self, id: ServiceId) -> Result<(), HostError>;
+    /// Reload bypassing the cache (`Ctrl+Shift+R`).
+    fn hard_reload(&mut self, _id: ServiceId) -> Result<(), HostError> {
+        Ok(())
+    }
+    /// `Alt+Left` / `Alt+Right`. A no-op when there is no history to walk.
+    fn go_history(&mut self, _id: ServiceId, _forward: bool) -> Result<(), HostError> {
+        Ok(())
+    }
+    /// Apply a zoom factor (1.0 = 100%) to a live webview.
+    fn set_zoom(&mut self, _id: ServiceId, _zoom: f64) -> Result<(), HostError> {
+        Ok(())
+    }
+    /// DevTools for one service (debug builds only; the caller checks).
+    fn open_devtools(&mut self, _id: ServiceId) -> Result<(), HostError> {
+        Ok(())
+    }
     fn execute_script(&mut self, id: ServiceId, js: &str) -> Result<(), HostError>;
     fn close(&mut self, id: ServiceId) -> Result<(), HostError>;
     fn resolve_permission(
@@ -230,6 +251,10 @@ mod fake {
         ReportNotificationClosed(ServiceId, u64),
         EvalScript(ServiceId, String, u64),
         RecreateEnvironment,
+        HardReload(ServiceId),
+        History(ServiceId, bool),
+        SetZoom(ServiceId, f64),
+        OpenDevTools(ServiceId),
     }
 
     /// Records every call. `suspend_succeeds` controls what `try_suspend` returns.
@@ -342,6 +367,26 @@ mod fake {
         fn reload(&mut self, id: ServiceId) -> Result<(), HostError> {
             self.require(id)?;
             self.calls.push(HostCall::Reload(id));
+            Ok(())
+        }
+        fn hard_reload(&mut self, id: ServiceId) -> Result<(), HostError> {
+            self.require(id)?;
+            self.calls.push(HostCall::HardReload(id));
+            Ok(())
+        }
+        fn go_history(&mut self, id: ServiceId, forward: bool) -> Result<(), HostError> {
+            self.require(id)?;
+            self.calls.push(HostCall::History(id, forward));
+            Ok(())
+        }
+        fn set_zoom(&mut self, id: ServiceId, zoom: f64) -> Result<(), HostError> {
+            self.require(id)?;
+            self.calls.push(HostCall::SetZoom(id, zoom));
+            Ok(())
+        }
+        fn open_devtools(&mut self, id: ServiceId) -> Result<(), HostError> {
+            self.require(id)?;
+            self.calls.push(HostCall::OpenDevTools(id));
             Ok(())
         }
         fn execute_script(&mut self, id: ServiceId, js: &str) -> Result<(), HostError> {

@@ -266,3 +266,19 @@ export async function onM3Events(
   ]);
   return () => unlisten.forEach((fn) => fn());
 }
+
+/** A keyboard shortcut the Rust side ran that needs the sidebar's help. */
+export type ShortcutKind = 'quick-switcher' | 'settings' | 'activated';
+
+export async function onShortcut(handler: (kind: ShortcutKind) => void): Promise<UnlistenFn> {
+  return listen<ShortcutKind>('shortcut', (event) => handler(event.payload));
+}
+
+/** Why the global hotkey is not registered, or null when it is (or is off). */
+export async function getHotkeyStatus(): Promise<string | null> {
+  try {
+    return await invoke<string | null>('get_hotkey_status');
+  } catch {
+    return null;
+  }
+}

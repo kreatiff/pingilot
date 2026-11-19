@@ -21,6 +21,7 @@
     setTopInset,
     getDiagnostics,
     onBrowserProcessExited,
+    onShortcut,
     type DiagnosticsRow,
     type AppInfo,
     type ServiceSummary,
@@ -62,6 +63,7 @@
   let unlisten: UnlistenFn | null = null;
   let unlistenBrowser: UnlistenFn | null = null;
   let unlistenM3: UnlistenFn | null = null;
+  let unlistenShortcut: UnlistenFn | null = null;
   let modalOpenSent = false;
 
   const filteredRecipes = $derived(
@@ -112,6 +114,20 @@
     await syncModalState();
 
     unlisten = await onServiceEvents(refresh);
+    unlistenShortcut = await onShortcut(async (kind) => {
+      if (kind === 'settings' && activeService) {
+        await openServiceSettings(activeService.id);
+      } else if (kind === 'activated') {
+        // Rust already switched service and showed it; drop any open dialog.
+        showAddForm = false;
+        settingsService = null;
+        showDiagnostics = false;
+        modalError = null;
+        modalOpenSent = false;
+        await refresh();
+      }
+      // 'quick-switcher' is handled once the switcher UI exists (M5-3).
+    });
     unlistenBrowser = await onBrowserProcessExited(async () => {
       browserExitedBanner = true;
       await setTopInset(BANNER_HEIGHT);
@@ -134,6 +150,7 @@
   onDestroy(() => {
     unlisten?.();
     unlistenM3?.();
+    unlistenShortcut?.();
     unlistenBrowser?.();
   });
 

@@ -36,19 +36,23 @@ use pingilot_core::navigation::{
     NewWindowAction, PermissionResolution, TopLevelNavAction, classify_new_window,
     classify_top_level_navigation, resolve_permission as eval_permission,
 };
+use pingilot_core::shortcuts::{self, Modifiers, Shortcut};
 use tracing::warn;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
-    COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
-    COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
-    COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND,
+    COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+    COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE,
+    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
+    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
     COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
     COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
     COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
     COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PHYSICAL_KEY_STATUS, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2, ICoreWebView2_8, ICoreWebView2_13,
@@ -62,16 +66,16 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2WebResourceRequestedEventArgs,
 };
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    ExecuteScriptCompletedHandler, GetProcessExtendedInfosCompletedHandler,
-    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    NotificationCloseRequestedEventHandler, NotificationReceivedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, SetPermissionStateCompletedHandler,
-    TrySuspendCompletedHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
-    WindowCloseRequestedEventHandler, take_pwstr,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler,
+    GetProcessExtendedInfosCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, NotificationCloseRequestedEventHandler,
+    NotificationReceivedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    SetPermissionStateCompletedHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
@@ -87,6 +91,7 @@ use windows::Win32::System::Registry::{
     RegCreateKeyExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -181,6 +186,13 @@ impl Host {
         );
         let main = HWND(main_hwnd as *mut _);
         install_power_subclass(main);
+        // Shortcuts must also work while the rail (the sidebar webview) has focus.
+        if let Err(err) = install_accelerators(sidebar_controller) {
+            warn!(
+                ?err,
+                "WebviewHost: AcceleratorKeyPressed on the sidebar failed"
+            );
+        }
         Ok(Self {
             environment: Rc::new(RefCell::new(environment)),
             main_hwnd: main,
@@ -409,6 +421,73 @@ impl WebviewHost for Host {
         unsafe {
             let webview = controller.CoreWebView2().map_err(platform_err)?;
             webview.Reload().map_err(platform_err)
+        }
+    }
+
+    fn hard_reload(&mut self, id: ServiceId) -> Result<(), HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let controller = entry.controller.as_ref().ok_or(HostError::NotFound)?;
+        // SAFETY: see above. `Page.reload` with `ignoreCache` is the DevTools
+        // protocol's hard reload; WebView2 has no direct API for it.
+        unsafe {
+            let webview = controller.CoreWebView2().map_err(platform_err)?;
+            let handler =
+                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _json| {
+                    if let Err(err) = result {
+                        warn!(?err, "WebviewHost: hard reload failed");
+                    }
+                    Ok(())
+                }));
+            webview
+                .CallDevToolsProtocolMethod(
+                    windows::core::w!("Page.reload"),
+                    windows::core::w!("{\"ignoreCache\":true}"),
+                    &handler,
+                )
+                .map_err(platform_err)
+        }
+    }
+
+    fn go_history(&mut self, id: ServiceId, forward: bool) -> Result<(), HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let controller = entry.controller.as_ref().ok_or(HostError::NotFound)?;
+        // SAFETY: see above; checks `CanGo*` first so an empty history is a no-op.
+        unsafe {
+            let webview = controller.CoreWebView2().map_err(platform_err)?;
+            let mut can = BOOL(0);
+            if forward {
+                webview.CanGoForward(&mut can).map_err(platform_err)?;
+                if can.as_bool() {
+                    webview.GoForward().map_err(platform_err)?;
+                }
+            } else {
+                webview.CanGoBack(&mut can).map_err(platform_err)?;
+                if can.as_bool() {
+                    webview.GoBack().map_err(platform_err)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn set_zoom(&mut self, id: ServiceId, zoom: f64) -> Result<(), HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let controller = entry.controller.as_ref().ok_or(HostError::NotFound)?;
+        // SAFETY: see above; a plain property setter.
+        unsafe { controller.SetZoomFactor(zoom) }.map_err(platform_err)
+    }
+
+    fn open_devtools(&mut self, id: ServiceId) -> Result<(), HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let controller = entry.controller.as_ref().ok_or(HostError::NotFound)?;
+        // SAFETY: see above.
+        unsafe {
+            let webview = controller.CoreWebView2().map_err(platform_err)?;
+            webview.OpenDevToolsWindow().map_err(platform_err)
         }
     }
 
@@ -757,6 +836,10 @@ fn setup_new_controller(
             webview.add_WebResourceRequested(&ua_handler, &mut ua_token)?;
         }
 
+        if let Err(err) = install_accelerators(controller) {
+            warn!(?id, ?err, "WebviewHost: AcceleratorKeyPressed failed");
+        }
+
         let mut token = 0i64;
         webview.add_PermissionRequested(&permission_handler, &mut token)?;
 
@@ -856,6 +939,60 @@ fn setup_new_controller(
         "WebviewHost: controller ready"
     );
     Ok(())
+}
+
+/// Hooks `AcceleratorKeyPressed` so the shortcut table works while focus is
+/// inside the page. Only keys in `shortcuts::from_key` are marked handled;
+/// everything else reaches the page untouched.
+fn install_accelerators(controller: &ICoreWebView2Controller) -> windows::core::Result<()> {
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(|_, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        // SAFETY: `args` is the live event args on the UI thread, valid for
+        // the duration of this callback; the getters only fill the out values.
+        unsafe {
+            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND(0);
+            args.KeyEventKind(&mut kind)?;
+            if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+            {
+                return Ok(());
+            }
+            let mut vk = 0u32;
+            args.VirtualKey(&mut vk)?;
+            let mods = Modifiers::new(
+                key_is_down(VK_CONTROL.0),
+                key_is_down(VK_SHIFT.0),
+                key_is_down(VK_MENU.0),
+            );
+            let Some(shortcut) = shortcuts::from_key(vk, mods, cfg!(debug_assertions)) else {
+                return Ok(());
+            };
+            // The 1Password fill action is not implemented yet; until it is,
+            // `Ctrl+\` must keep reaching the page (and the 1Password extension).
+            if shortcut == Shortcut::FillOnePassword {
+                return Ok(());
+            }
+            args.SetHandled(true)?;
+            let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+            args.PhysicalKeyStatus(&mut status)?;
+            // Holding a key repeats it; only zoom is meant to auto-repeat.
+            let repeat = status.WasKeyDown.as_bool();
+            if !repeat || matches!(shortcut, Shortcut::ZoomIn | Shortcut::ZoomOut) {
+                emit_global(GlobalHostEvent::Shortcut(shortcut));
+            }
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    // SAFETY: `controller` is live on the UI thread; WebView2 keeps the handler.
+    unsafe { controller.add_AcceleratorKeyPressed(&handler, &mut token) }
+}
+
+fn key_is_down(vk: u16) -> bool {
+    // SAFETY: `GetKeyState` has no preconditions. The high bit means "down".
+    unsafe { GetKeyState(i32::from(vk)) < 0 }
 }
 
 fn make_audio_handler(

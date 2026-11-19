@@ -211,6 +211,8 @@ impl<H: WebviewHost> ServiceManager<H> {
                     }
                 }
             }
+            // Handled by the runtime (`handle_shortcut`), which needs the app handle.
+            GlobalHostEvent::Shortcut(_) => {}
             GlobalHostEvent::BrowserProcessExited => {
                 if self.res.restore.is_some() {
                     return; // every controller reports it; handle once

@@ -4,6 +4,7 @@
 mod app;
 mod badges;
 mod bridge;
+mod hotkey;
 mod notify;
 mod onepassword;
 mod recipes;
@@ -21,6 +22,7 @@ pub fn run() {
             app::focus_main(app)
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(hotkey::plugin())
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(
@@ -50,6 +52,7 @@ pub fn run() {
             ui_api::wait_unresponsive_service,
             ui_api::set_top_inset,
             ui_api::get_diagnostics,
+            ui_api::get_hotkey_status,
         ])
         .setup(|app| {
             app::create_main_window(app.handle())?;

@@ -35,6 +35,7 @@ use crate::notify::{
 use crate::state::{AppState, PendingPermissionPrompt};
 
 pub mod resource;
+pub mod shortcuts;
 
 pub struct ServiceManager<H: WebviewHost> {
     host: H,
@@ -644,7 +645,8 @@ pub mod runtime {
 
     use pingilot_core::ServiceId;
     use pingilot_core::config::{Decision, PermissionKind};
-    use pingilot_core::host::{HostEvent, HostEventSink, Rect, WebviewHost as _};
+    use pingilot_core::host::{GlobalHostEvent, HostEvent, HostEventSink, Rect, WebviewHost as _};
+    use pingilot_core::shortcuts::Shortcut;
     use pingilot_win::host::Host;
     use serde::Serialize;
     use tauri::{AppHandle, Emitter as _, Manager as _};
@@ -805,6 +807,10 @@ pub mod runtime {
         with_manager(|manager| {
             manager.set_scheduler_config(cfg);
             manager.host.set_global_event_sink(Rc::new(move |event| {
+                if let GlobalHostEvent::Shortcut(shortcut) = event {
+                    handle_shortcut(&global_app, shortcut);
+                    return;
+                }
                 let state = global_app.state::<AppState>();
                 with_manager(|m| m.on_global_event(&state, event, std::time::Instant::now()));
                 flush_side_effects(&global_app);
@@ -829,6 +835,35 @@ pub mod runtime {
                 }
             }
         });
+    }
+
+    /// Runs a keyboard shortcut and tells the UI what it needs to know. The key
+    /// was already hidden from the page by `pingilot-win`.
+    fn handle_shortcut(app_handle: &AppHandle, shortcut: Shortcut) {
+        use super::shortcuts::UiShortcut;
+
+        let state = app_handle.state::<AppState>();
+        let sink = event_sink(app_handle.clone());
+        let outcome = with_manager(|m| m.run_shortcut(&state, shortcut, sink)).flatten();
+        flush_side_effects(app_handle);
+        match outcome {
+            Some(UiShortcut::QuickSwitcher) => {
+                let _ = app_handle.emit("shortcut", "quick-switcher");
+            }
+            Some(UiShortcut::OpenSettings) => {
+                let _ = app_handle.emit("shortcut", "settings");
+            }
+            Some(UiShortcut::Activated(id)) => {
+                crate::badges::sync_shell_badges(app_handle);
+                let _ = app_handle.emit("shortcut", "activated");
+                let _ = app_handle.emit("service-state-changed", id);
+            }
+            Some(UiShortcut::DndToggled) => {
+                let dnd: crate::ui_api::DndDto = state.read_config().settings.dnd.into();
+                let _ = app_handle.emit("dnd-changed", dnd);
+            }
+            None => {}
+        }
     }
 
     pub fn reload_service(app_handle: &AppHandle, id: ServiceId) {
