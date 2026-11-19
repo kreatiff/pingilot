@@ -1,4 +1,4 @@
 [toolchain]
-# Pin to an exact version (e.g. "1.97.0") once M0 builds cleanly on Windows. See docs/plans/M0.md.
-channel = "stable"
+# Pinned once M0 built cleanly on Windows (see docs/plans/M0.md).
+channel = "1.100.0"
 components = ["rustfmt", "clippy"]

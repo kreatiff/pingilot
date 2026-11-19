@@ -19,6 +19,10 @@
 //! on Linux CI still covers the rest of the workspace.
 
 #![cfg_attr(not(windows), allow(unused))]
+#![deny(clippy::unwrap_used, clippy::expect_used)]
 
 /// Re-exported so callers depend on one path for the host trait.
 pub use pingilot_core::host::WebviewHost;
+
+#[cfg(windows)]
+pub mod spike;

@@ -5,10 +5,22 @@ The full spec is `docs/SPEC.md`. Read it before changing anything.
 
 ## Where things stand
 
-- Scaffold only. `pingilot-core` has real, tested logic (config, lifecycle,
-  badges, bridge validation, recipe manifest, scheduler policy, `WebviewHost` +
-  `FakeHost`). Everything else is stubbed with `TODO(Mx)` notes.
-- **Next task: M0, the platform spike.** Follow `docs/plans/M0.md`.
+- `pingilot-core` has real, tested logic (config, lifecycle, badges, bridge
+  validation, recipe manifest, scheduler policy, `WebviewHost` + `FakeHost`).
+- **M0 (platform spike) is done except one manual check.** Toolchain and
+  Tauri/webview2-com/windows versions are pinned; `pingilot-win::spike`
+  proves profile isolation (one shared browser process), the IPC lockout,
+  raw `ICoreWebView2` access (`TrySuspend`, `MemoryUsageTargetLevel`), and
+  native `NotificationReceived`, all logged from a real `pnpm tauri dev`
+  run. `docs/decisions/0001-profiles.md` records the decision and two
+  follow-ups for later milestones (`TrySuspend` can legitimately fail on a
+  busy page; `NotificationReceived` needs `IsVisible = true`, which M3 must
+  solve for real before it can notify from a `Background` service). The one
+  box nothing here can check — two Google accounts surviving a restart —
+  needs a human; see `docs/testing/M0.md`.
+- **Next task: M1, the core shell.** Follow (or write) `docs/plans/M1.md`;
+  `pingilot-win::spike` is throwaway and should not survive into M1's real
+  `ServiceManager`/`WebviewHost` beyond the techniques it proved.
 
 ## Rules
 

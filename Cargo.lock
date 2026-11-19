@@ -2462,6 +2462,10 @@ name = "pingilot-win"
 version = "0.1.0"
 dependencies = [
  "pingilot-core",
+ "thiserror 2.0.21",
+ "tracing",
+ "webview2-com",
+ "windows",
 ]
 
 [[package]]

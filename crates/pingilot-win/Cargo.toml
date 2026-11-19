@@ -8,13 +8,22 @@ publish.workspace = true
 
 [dependencies]
 pingilot-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
 
-# M0: add `webview2-com` and `windows` here, pinned to EXACTLY the versions
-# `tauri-runtime-wry` uses (run `cargo tree -i webview2-com` after the first
-# Windows build). Mismatched versions give incompatible COM types.
-# [target.'cfg(windows)'.dependencies]
-# webview2-com = "=x.y.z"
-# windows = { version = "=x.y.z", features = [...] }
+# Pinned to EXACTLY the versions `tauri-runtime-wry` 2.11 resolves (see
+# `cargo tree -i webview2-com` / `-i windows`), recorded in
+# docs/decisions/0001-profiles.md. Mismatched versions give incompatible COM
+# types, since wry 0.55 doesn't expose a profile-name API of its own: M0
+# drives WebView2 directly against the shared environment instead.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "=0.38.2"
+windows = { version = "=0.61.3", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+] }
 
 [lints]
 workspace = true

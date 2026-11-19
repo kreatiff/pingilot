@@ -13,9 +13,12 @@ name = "pingilot_lib"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# `unstable` enables multiple webviews per window (SPEC: D2). Pin the minor
-# version once M0 settles the profile question (see docs/plans/M0.md).
-tauri = { version = "2", features = ["unstable", "tray-icon", "image-png"] }
+# `unstable` enables multiple webviews per window (SPEC: D2). Minor version
+# pinned in M0 (see docs/decisions/0001-profiles.md): wry 0.55 doesn't expose
+# `with_profile_name`, so pingilot-win drives WebView2 directly for service
+# webviews against the same shared environment; a Tauri minor bump can change
+# that environment's shape, so bump deliberately and re-check the ADR.
+tauri = { version = "~2.11", features = ["unstable", "tray-icon", "image-png"] }
 tauri-plugin-single-instance = "2"
 serde.workspace = true
 serde_json.workspace = true

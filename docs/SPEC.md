@@ -722,12 +722,12 @@ Build in seven milestones. M0 is a throwaway spike that settles the risky platfo
 
 A minimal Tauri app with a sidebar and two child webviews (WhatsApp Web and Gmail) in separate named profiles.
 
-- [ ] Two different Google accounts logged into two Gmail services, both still logged in after restart.
-- [ ] Both profiles share one WebView2 browser process (check `GetProcessExtendedInfos`).
-- [ ] `window.__TAURI_INTERNALS__.invoke(...)` from a service page is rejected.
-- [ ] Raw `ICoreWebView2` access works. `TrySuspend` on a hidden webview returns true. `MemoryUsageTargetLevel` can be set.
-- [ ] `NotificationReceived` fires for `new Notification("x")` on a local test page.
-- [ ] `docs/decisions/0001-profiles.md` records which profile option was chosen and why.
+- [ ] Two different Google accounts logged into two Gmail services, both still logged in after restart (manual, see `docs/testing/M0.md`).
+- [x] Both profiles share one WebView2 browser process (checked with `ICoreWebView2Environment8::GetProcessInfos`).
+- [x] `window.__TAURI_INTERNALS__.invoke(...)` from a service page is rejected.
+- [x] Raw `ICoreWebView2` access works. `TrySuspend` on a hidden, idle webview returns true. `MemoryUsageTargetLevel` can be set.
+- [x] `NotificationReceived` fires for `new Notification("x")` on a local test page (only while that webview is visible — see the ADR; M3 needs a real fix for hidden services).
+- [x] `docs/decisions/0001-profiles.md` records which profile option was chosen and why.
 
 ### M1: Core shell
 

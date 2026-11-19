@@ -11,6 +11,9 @@ use tauri::{AppHandle, LogicalPosition, Manager, WebviewUrl};
 pub const MAIN_WINDOW: &str = "main";
 pub const SIDEBAR_WEBVIEW: &str = "sidebar";
 
+/// Left rail width in logical pixels (SPEC "UI shell").
+const RAIL_WIDTH: i32 = 64;
+
 pub fn init_tracing() {
     // TODO(M1): rolling daily files in app_local_data_dir()/logs via tracing-appender, 7 kept.
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -30,10 +33,10 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         .to_logical::<f64>(window.scale_factor()?);
     let sidebar =
         WebviewBuilder::new(SIDEBAR_WEBVIEW, WebviewUrl::App("index.html".into())).auto_resize();
-    window.add_child(sidebar, LogicalPosition::new(0.0, 0.0), size)?;
+    let sidebar = window.add_child(sidebar, LogicalPosition::new(0.0, 0.0), size)?;
 
-    // TODO(M0): add two service webviews (WhatsApp Web, Gmail) in separate named
-    // WebView2 profiles to the right of the rail. See docs/plans/M0.md.
+    #[cfg(windows)]
+    spike_m0(&window, &sidebar, size.width as i32, size.height as i32)?;
     Ok(())
 }
 
@@ -43,4 +46,29 @@ pub fn focus_main(app: &AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+/// M0 platform spike: two service webviews in their own named WebView2
+/// profiles, created directly against the shared environment because wry
+/// 0.55 has no `with_profile_name` of its own. See `docs/plans/M0.md` and
+/// `docs/decisions/0001-profiles.md`. All Win32/COM types stay in
+/// `pingilot-win`; this only passes plain numbers and the sidebar's own
+/// controller across.
+#[cfg(windows)]
+fn spike_m0(
+    window: &tauri::window::Window,
+    sidebar: &tauri::webview::Webview,
+    width: i32,
+    height: i32,
+) -> tauri::Result<()> {
+    let main_hwnd = window.hwnd()?.0 as isize;
+    sidebar.with_webview(move |platform_webview| {
+        pingilot_win::spike::run(
+            main_hwnd,
+            RAIL_WIDTH,
+            width,
+            height,
+            platform_webview.controller(),
+        );
+    })
 }
