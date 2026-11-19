@@ -16,17 +16,22 @@ import {
   addCustomService,
   addService,
   appInfo,
+  getDiagnostics,
   getDnd,
   getServiceSettings,
   listPermissionPrompts,
   listRecipes,
   listServices,
+  onBrowserProcessExited,
   onM3Events,
   onServiceEvents,
+  reloadService,
   resetServicePermissions,
   respondPermissionPrompt,
   setDnd,
   setModalOpen,
+  setTopInset,
+  waitUnresponsiveService,
   simulateToastClick,
   updateServiceNotifications,
 } from './api';
@@ -213,5 +218,31 @@ describe('ui api wrappers', () => {
     unM3();
     expect(pUn).toHaveBeenCalledOnce();
     expect(dUn).toHaveBeenCalledOnce();
+  });
+
+  it('M4 recovery commands pass the right arguments', async () => {
+    invokeMock.mockResolvedValue(undefined);
+    await reloadService('svc-1');
+    await waitUnresponsiveService('svc-1');
+    await setTopInset(36);
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'reload_service', { id: 'svc-1' });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'wait_unresponsive_service', { id: 'svc-1' });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, 'set_top_inset', { inset: 36 });
+  });
+
+  it('getDiagnostics and setTopInset tolerate running outside Tauri', async () => {
+    invokeMock.mockRejectedValue(new Error('not in tauri'));
+    expect(await getDiagnostics()).toEqual([]);
+    await expect(setTopInset(0)).resolves.toBeUndefined();
+  });
+
+  it('onBrowserProcessExited listens for the browser-process-exited event', async () => {
+    const un = vi.fn();
+    listenMock.mockResolvedValueOnce(un);
+    const cb = vi.fn();
+    const unlisten = await onBrowserProcessExited(cb);
+    expect(listenMock).toHaveBeenCalledWith('browser-process-exited', cb);
+    unlisten();
+    expect(un).toHaveBeenCalledOnce();
   });
 });

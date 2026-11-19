@@ -16,6 +16,12 @@
     getServiceSettings,
     updateServiceNotifications,
     resetServicePermissions,
+    reloadService,
+    waitUnresponsiveService,
+    setTopInset,
+    getDiagnostics,
+    onBrowserProcessExited,
+    type DiagnosticsRow,
     type AppInfo,
     type ServiceSummary,
     type RecipeSummary,
@@ -24,6 +30,7 @@
     type ServiceSettings,
     type UnlistenFn,
   } from './lib/api';
+  import { formatBytes, formatDiagnostics, formatIdle } from './lib/diagnostics';
 
   let info = $state<AppInfo | null>(null);
   let services = $state<ServiceSummary[]>([]);
@@ -43,7 +50,17 @@
   let newNotifications = $state(true);
   let addError = $state<string | null>(null);
 
+  let showDiagnostics = $state(false);
+  let diagnostics = $state<DiagnosticsRow[]>([]);
+  let copied = $state(false);
+  let browserExitedBanner = $state(false);
+
+  // Height of the browser-exited banner. The service area is shifted down by
+  // the same amount (set_top_inset) so the service HWND does not cover it.
+  const BANNER_HEIGHT = 40;
+
   let unlisten: UnlistenFn | null = null;
+  let unlistenBrowser: UnlistenFn | null = null;
   let unlistenM3: UnlistenFn | null = null;
   let modalOpenSent = false;
 
@@ -56,9 +73,18 @@
 
   const activeService = $derived(services.find((s) => s.active) ?? services[0] ?? null);
   const currentPrompt = $derived(permissionPrompts[0] ?? null);
+  // A Crashed service has its HWND hidden by Rust, so the overlay is drawn
+  // straight into this webview; "Not responding" is a modal (the page is live).
+  const crashedActive = $derived(activeService?.state === 'crashed' ? activeService : null);
+  const unresponsiveService = $derived(services.find((s) => s.unresponsive) ?? null);
 
   async function syncModalState() {
-    const want = showAddForm || settingsService !== null || permissionPrompts.length > 0;
+    const want =
+      showAddForm ||
+      settingsService !== null ||
+      permissionPrompts.length > 0 ||
+      unresponsiveService !== null ||
+      showDiagnostics;
     if (want !== modalOpenSent) {
       modalOpenSent = want;
       await setModalOpen(want);
@@ -67,6 +93,8 @@
 
   async function refresh() {
     services = await listServices();
+    if (showDiagnostics) diagnostics = await getDiagnostics();
+    await syncModalState();
   }
 
   onMount(async () => {
@@ -84,6 +112,10 @@
     await syncModalState();
 
     unlisten = await onServiceEvents(refresh);
+    unlistenBrowser = await onBrowserProcessExited(async () => {
+      browserExitedBanner = true;
+      await setTopInset(BANNER_HEIGHT);
+    });
     unlistenM3 = await onM3Events(
       async (prompt) => {
         if (!permissionPrompts.some((p) => p.requestId === prompt.requestId)) {
@@ -102,6 +134,7 @@
   onDestroy(() => {
     unlisten?.();
     unlistenM3?.();
+    unlistenBrowser?.();
   });
 
   function initial(name: string): string {
@@ -164,10 +197,56 @@
       settingsService = null;
       modalError = null;
     }
-    modalOpenSent = permissionPrompts.length > 0;
+    showDiagnostics = false;
+    modalOpenSent = permissionPrompts.length > 0 || unresponsiveService !== null;
     await activateService(id);
     await refresh();
     await syncModalState();
+  }
+
+  async function dismissBrowserBanner() {
+    browserExitedBanner = false;
+    await setTopInset(0);
+  }
+
+  async function onReload(id: string) {
+    modalError = null;
+    try {
+      await reloadService(id);
+      await refresh();
+    } catch (err) {
+      modalError = String(err);
+    }
+  }
+
+  async function onWait(id: string) {
+    modalError = null;
+    try {
+      await waitUnresponsiveService(id);
+      await refresh();
+    } catch (err) {
+      modalError = String(err);
+    }
+  }
+
+  async function toggleDiagnostics(open: boolean) {
+    showDiagnostics = open;
+    copied = false;
+    if (open) {
+      showAddForm = false;
+      settingsService = null;
+      diagnostics = await getDiagnostics();
+    }
+    await syncModalState();
+  }
+
+  async function copyDiagnostics() {
+    try {
+      await navigator.clipboard.writeText(formatDiagnostics(diagnostics, info?.version ?? null));
+      copied = true;
+    } catch (err) {
+      modalError = String(err);
+    }
   }
 
   async function onToggleDnd() {
@@ -305,6 +384,15 @@
       >
         {dnd.enabled ? '🔕' : '🔔'}
       </button>
+      <button
+        class="rail-btn"
+        type="button"
+        data-testid="diagnostics-btn"
+        title="Diagnostics"
+        onclick={() => toggleDiagnostics(!showDiagnostics)}
+      >
+        📊
+      </button>
       {#if activeService}
         <button
           class="rail-btn"
@@ -326,6 +414,18 @@
       </button>
     </div>
   </nav>
+
+  {#if browserExitedBanner}
+    <div
+      class="banner"
+      role="status"
+      data-testid="browser-exited-banner"
+      style:height="{BANNER_HEIGHT}px"
+    >
+      <span>The browser engine restarted. Your services are reloading.</span>
+      <button type="button" onclick={dismissBrowserBanner}>Dismiss</button>
+    </div>
+  {/if}
 
   {#if currentPrompt}
     <div class="add-dialog" data-testid="permission-dialog">
@@ -414,6 +514,71 @@
         <p class="error">{modalError}</p>
       {/if}
     </div>
+  {:else if unresponsiveService}
+    <div class="add-dialog" data-testid="unresponsive-dialog">
+      <div class="dialog-header">
+        <h2>Not responding</h2>
+      </div>
+      <p class="prompt-text">
+        <strong>{unresponsiveService.name}</strong> has stopped responding. You can wait for it to
+        recover or reload it (unsaved input on that page is lost).
+      </p>
+      {#if modalError}
+        <p class="error">{modalError}</p>
+      {/if}
+      <div class="actions">
+        <button
+          type="button"
+          data-testid="unresponsive-wait"
+          onclick={() => onWait(unresponsiveService.id)}
+        >
+          Wait
+        </button>
+        <button
+          type="button"
+          data-testid="unresponsive-reload"
+          onclick={() => onReload(unresponsiveService.id)}
+        >
+          Reload
+        </button>
+      </div>
+    </div>
+  {:else if showDiagnostics}
+    <div class="add-dialog diag" data-testid="diagnostics-dialog">
+      <div class="dialog-header">
+        <h2>Diagnostics</h2>
+        <button type="button" class="ghost" onclick={() => toggleDiagnostics(false)}>Close</button>
+      </div>
+      <p class="meta">Memory is approximate: services can share a renderer process.</p>
+      <table class="diag-table">
+        <thead>
+          <tr>
+            <th>Service</th><th>State</th><th>Memory</th><th>Unread</th><th>Idle</th><th>Crashes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each diagnostics as row (row.id)}
+            <tr>
+              <td>{services.find((s) => s.id === row.id)?.name ?? row.recipeId}</td>
+              <td>{row.state}</td>
+              <td>{formatBytes(row.approxMemoryBytes)}</td>
+              <td>{row.unread}</td>
+              <td>{formatIdle(row.idleSecs)}</td>
+              <td>{row.crashCount}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      {#if modalError}
+        <p class="error">{modalError}</p>
+      {/if}
+      <div class="actions">
+        <button type="button" data-testid="copy-diagnostics" onclick={copyDiagnostics}>
+          {copied ? 'Copied' : 'Copy diagnostics'}
+        </button>
+      </div>
+      <p class="meta">The copied text lists recipe types only, never names, URLs or page titles.</p>
+    </div>
   {:else if showAddForm}
     <div class="add-dialog">
       {#if selectedRecipe === null}
@@ -488,6 +653,24 @@
         </form>
       {/if}
     </div>
+  {:else if crashedActive}
+    <main class="empty crash" data-testid="crash-overlay">
+      <h1>{crashedActive.name} crashed</h1>
+      {#if crashedActive.crashLimited}
+        <p>It crashed 3 times in 10 minutes, so automatic reloading has stopped.</p>
+      {:else}
+        <p>Reloading automatically...</p>
+      {/if}
+      <div class="actions">
+        <button
+          type="button"
+          data-testid="crash-reload"
+          onclick={() => onReload(crashedActive.id)}
+        >
+          Reload now
+        </button>
+      </div>
+    </main>
   {:else if services.length === 0}
     <main class="empty">
       <h1>Pingilot</h1>
@@ -808,5 +991,52 @@
     color: #c0392b;
     font-size: 12px;
     margin: 0;
+  }
+  .banner {
+    position: absolute;
+    top: 0;
+    left: var(--rail-width);
+    right: 0;
+    z-index: 5;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 16px;
+    background: var(--rail-bg);
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+    font-size: 13px;
+  }
+  .banner button {
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    padding: 4px 10px;
+    cursor: pointer;
+  }
+  .crash .actions {
+    justify-content: center;
+    margin-top: 12px;
+  }
+  .add-dialog.diag {
+    width: 640px;
+  }
+  .diag-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .diag-table th,
+  .diag-table td {
+    text-align: left;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .diag-table th {
+    color: var(--muted);
+    font-weight: 500;
   }
 </style>

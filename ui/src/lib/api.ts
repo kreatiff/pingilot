@@ -42,6 +42,20 @@ export interface ServiceSummary {
   notificationsEnabled: boolean;
   audible: boolean;
   capturingMedia: boolean;
+  /** Renderer stopped responding; the user has not answered the prompt yet. */
+  unresponsive: boolean;
+  /** Auto-reload budget (3 crashes in 10 min) is used up. */
+  crashLimited: boolean;
+}
+
+export interface DiagnosticsRow {
+  id: string;
+  recipeId: string;
+  state: ServiceLifecycle;
+  approxMemoryBytes: number | null;
+  unread: number;
+  idleSecs: number | null;
+  crashCount: number;
 }
 
 export interface RecipeSummary {
@@ -195,6 +209,31 @@ export async function resetServicePermissions(id: string): Promise<ServiceSettin
   return invoke<ServiceSettings>('reset_service_permissions', { id });
 }
 
+export async function reloadService(id: string): Promise<void> {
+  await invoke('reload_service', { id });
+}
+
+export async function waitUnresponsiveService(id: string): Promise<void> {
+  await invoke('wait_unresponsive_service', { id });
+}
+
+/** Reserve logical px at the top of the service area so a banner is not covered. */
+export async function setTopInset(inset: number): Promise<void> {
+  try {
+    await invoke('set_top_inset', { inset });
+  } catch {
+    // Ignore outside Tauri.
+  }
+}
+
+export async function getDiagnostics(): Promise<DiagnosticsRow[]> {
+  try {
+    return await invoke<DiagnosticsRow[]>('get_diagnostics');
+  } catch {
+    return [];
+  }
+}
+
 export async function simulateToastClick(toastId: number): Promise<void> {
   await invoke('simulate_toast_click', { toastId });
 }
@@ -209,6 +248,11 @@ export async function onServiceEvents(onChange: () => void): Promise<UnlistenFn>
     listen('service-updated', onChange),
   ]);
   return () => unlisten.forEach((fn) => fn());
+}
+
+/** Fires when WebView2's browser process exited and services are being restored. */
+export async function onBrowserProcessExited(onExit: () => void): Promise<UnlistenFn> {
+  return listen('browser-process-exited', onExit);
 }
 
 /** Subscribe to permission prompt and DND events pushed by Rust. */
