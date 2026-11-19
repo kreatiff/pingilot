@@ -10,6 +10,8 @@ pub mod bridge;
 pub mod config;
 pub mod host;
 pub mod lifecycle;
+pub mod navigation;
+pub mod notify;
 pub mod recipe;
 pub mod scheduler;
 
