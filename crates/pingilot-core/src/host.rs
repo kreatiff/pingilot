@@ -3,7 +3,23 @@
 //! SPEC: "Conventions and testing". `pingilot-win` implements [`WebviewHost`]
 //! on WebView2; tests use [`FakeHost`].
 
+use std::sync::Arc;
+
 use crate::ServiceId;
+
+/// Pushed from the host back to whoever created a webview: things WebView2
+/// itself decides (a navigation finished, a renderer died), not something
+/// the manager asked for. Delivered on the UI thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostEvent {
+    NavigationCompleted,
+    ProcessFailed,
+}
+
+/// `create`'s event callback. `Send + Sync` because it's stored inside a
+/// COM handler and `Arc`-shared; everything it does must itself be safe to
+/// call from the UI thread (SPEC "Threading rules").
+pub type HostEventSink = Arc<dyn Fn(ServiceId, HostEvent) + Send + Sync>;
 
 /// Logical (DPI-independent) rectangle in the main window's client area.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -37,7 +53,12 @@ pub enum HostError {
 }
 
 pub trait WebviewHost {
-    fn create(&mut self, id: ServiceId, spec: &WebviewSpec) -> Result<(), HostError>;
+    fn create(
+        &mut self,
+        id: ServiceId,
+        spec: &WebviewSpec,
+        on_event: HostEventSink,
+    ) -> Result<(), HostError>;
     fn set_visible(&mut self, id: ServiceId, visible: bool) -> Result<(), HostError>;
     fn set_bounds(&mut self, id: ServiceId, rect: Rect) -> Result<(), HostError>;
     fn set_memory_low(&mut self, id: ServiceId, low: bool) -> Result<(), HostError>;
@@ -54,7 +75,7 @@ pub use fake::{FakeHost, HostCall};
 
 #[cfg(any(test, feature = "fake-host"))]
 mod fake {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
 
@@ -72,11 +93,21 @@ mod fake {
     }
 
     /// Records every call. `suspend_succeeds` controls what `try_suspend` returns.
-    #[derive(Debug)]
     pub struct FakeHost {
         pub calls: Vec<HostCall>,
         pub live: BTreeSet<ServiceId>,
         pub suspend_succeeds: bool,
+        sinks: BTreeMap<ServiceId, HostEventSink>,
+    }
+
+    impl std::fmt::Debug for FakeHost {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("FakeHost")
+                .field("calls", &self.calls)
+                .field("live", &self.live)
+                .field("suspend_succeeds", &self.suspend_succeeds)
+                .finish()
+        }
     }
 
     impl Default for FakeHost {
@@ -85,6 +116,7 @@ mod fake {
                 calls: Vec::new(),
                 live: BTreeSet::new(),
                 suspend_succeeds: true,
+                sinks: BTreeMap::new(),
             }
         }
     }
@@ -97,12 +129,27 @@ mod fake {
                 Err(HostError::NotFound)
             }
         }
+
+        /// Test helper: simulate WebView2 calling the event sink registered
+        /// at `create` time, the way a real `NavigationCompleted` or
+        /// `ProcessFailed` callback would.
+        pub fn fire(&self, id: ServiceId, event: HostEvent) {
+            if let Some(sink) = self.sinks.get(&id) {
+                sink(id, event);
+            }
+        }
     }
 
     impl WebviewHost for FakeHost {
-        fn create(&mut self, id: ServiceId, spec: &WebviewSpec) -> Result<(), HostError> {
+        fn create(
+            &mut self,
+            id: ServiceId,
+            spec: &WebviewSpec,
+            on_event: HostEventSink,
+        ) -> Result<(), HostError> {
             self.calls.push(HostCall::Create(id, spec.clone()));
             self.live.insert(id);
+            self.sinks.insert(id, on_event);
             Ok(())
         }
         fn set_visible(&mut self, id: ServiceId, visible: bool) -> Result<(), HostError> {
@@ -169,7 +216,17 @@ mod tests {
             visible: true,
             bounds: Rect::default(),
         };
-        host.create(id, &spec).unwrap();
+        let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = received.clone();
+        host.create(
+            id,
+            &spec,
+            Arc::new(move |id, event| recorder.lock().unwrap().push((id, event))),
+        )
+        .unwrap();
+        host.fire(id, HostEvent::NavigationCompleted);
+        let got = received.lock().unwrap().clone();
+        assert_eq!(got, vec![(id, HostEvent::NavigationCompleted)]);
         assert!(host.try_suspend(id).unwrap());
         host.close(id).unwrap();
         assert_eq!(host.resume(id), Err(HostError::NotFound));

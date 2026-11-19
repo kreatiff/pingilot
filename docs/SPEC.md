@@ -213,7 +213,12 @@ pub struct Config {
     pub services: Vec<ServiceConfig>,
 }
 
-pub struct Workspace { pub id: Uuid, pub name: String, pub service_ids: Vec<Uuid> }
+pub struct Workspace {
+    pub id: Uuid,
+    pub name: String,
+    pub service_ids: Vec<Uuid>,
+    pub last_active_service_id: Option<Uuid>, // M1: shown first on restart/switch
+}
 
 pub struct ServiceConfig {
     pub id: Uuid,
@@ -318,7 +323,8 @@ Disabled sits outside this cycle: disabling destroys the webview, and enabling r
 
 **Startup**
 
-1. Load the last active service first and show it.
+1. Load the last active service first and show it (`Workspace::last_active_service_id`,
+   falling back to the first enabled service if it's gone or disabled).
 2. Preload services with notifications ON in Background, one every 500 ms, so startup doesn't spike.
 3. Leave every other service Unloaded until it's opened.
 

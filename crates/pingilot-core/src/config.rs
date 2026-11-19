@@ -44,6 +44,10 @@ pub struct Workspace {
     pub id: Uuid,
     pub name: String,
     pub service_ids: Vec<ServiceId>,
+    /// SPEC "Startup": the service to show when this workspace is shown,
+    /// provided it's still in `service_ids` and enabled. Added in M1; not in
+    /// the original spec table (see `docs/plans/M1.md`).
+    pub last_active_service_id: Option<ServiceId>,
 }
 
 impl Workspace {
@@ -52,7 +56,17 @@ impl Workspace {
             id: Uuid::now_v7(),
             name: name.into(),
             service_ids: Vec::new(),
+            last_active_service_id: None,
         }
+    }
+
+    /// Record `id` as the one to show next time, pushing it into
+    /// `service_ids` first if it isn't there yet.
+    pub fn touch_active(&mut self, id: ServiceId) {
+        if !self.service_ids.contains(&id) {
+            self.service_ids.push(id);
+        }
+        self.last_active_service_id = Some(id);
     }
 }
 
@@ -501,6 +515,21 @@ mod tests {
     fn rejects_future_schema() {
         let err = migrate(serde_json::json!({ "schema_version": 999 })).unwrap_err();
         assert!(matches!(err, ConfigError::FutureVersion { found: 999, .. }));
+    }
+
+    #[test]
+    fn touch_active_adds_and_records() {
+        let mut ws = Workspace::new("Home");
+        let id = Uuid::now_v7();
+        ws.touch_active(id);
+        assert_eq!(ws.service_ids, vec![id]);
+        assert_eq!(ws.last_active_service_id, Some(id));
+
+        let other = Uuid::now_v7();
+        ws.service_ids.push(other);
+        ws.touch_active(other);
+        assert_eq!(ws.service_ids, vec![id, other]);
+        assert_eq!(ws.last_active_service_id, Some(other));
     }
 
     #[test]
