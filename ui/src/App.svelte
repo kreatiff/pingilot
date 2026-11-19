@@ -74,6 +74,7 @@
   let servicesEl = $state<HTMLElement | null>(null);
   let dragId = $state<string | null>(null);
   let dropIndex = $state<number | null>(null);
+  let dragDy = $state(0);
   let dragStart: { id: string; y: number; moved: boolean } | null = null;
   let suppressClick = false;
   let modalOpenSent = false;
@@ -85,6 +86,7 @@
     }),
   );
 
+  const dragFrom = $derived(services.findIndex((s) => s.id === dragId));
   const activeService = $derived(services.find((s) => s.active) ?? services[0] ?? null);
   const currentPrompt = $derived(permissionPrompts[0] ?? null);
   // A Crashed service has its HWND hidden by Rust, so the overlay is drawn
@@ -227,12 +229,15 @@
     if (!dragStart.moved && Math.abs(event.clientY - dragStart.y) < 6) return;
     dragStart.moved = true;
     dragId = dragStart.id;
+    dragDy = event.clientY - dragStart.y;
     const items = Array.from(servicesEl.querySelectorAll<HTMLElement>('.service'));
     let best = 0;
     let bestDistance = Number.POSITIVE_INFINITY;
     items.forEach((el, i) => {
       const r = el.getBoundingClientRect();
-      const distance = Math.abs(event.clientY - (r.top + r.height / 2));
+      // The dragged icon is translated to follow the pointer; measure its slot.
+      const shift = el.classList.contains('dragging') ? dragDy : 0;
+      const distance = Math.abs(event.clientY - (r.top - shift + r.height / 2));
       if (distance < bestDistance) {
         bestDistance = distance;
         best = i;
@@ -253,6 +258,7 @@
     const target = dropIndex;
     dragId = null;
     dropIndex = null;
+    dragDy = 0;
     const from = services.findIndex((s) => s.id === start.id);
     if (target !== null && target !== from) {
       try {
@@ -503,7 +509,9 @@
           class:dimmed={service.state === 'unloaded' || service.state === 'disabled'}
           class:disabled={!service.enabled}
           class:dragging={dragId === service.id}
-          class:drop-target={dragId !== null && dragId !== service.id && dropIndex === i}
+          class:drop-before={dragId !== null && dragId !== service.id && dropIndex === i && i < dragFrom}
+          class:drop-after={dragId !== null && dragId !== service.id && dropIndex === i && i > dragFrom}
+          style:transform={dragId === service.id ? `translateY(${dragDy}px) scale(0.96)` : undefined}
           title={service.enabled ? service.name : `${service.name} (disabled)`}
           aria-label={service.name}
           aria-current={service.active ? 'true' : undefined}
@@ -983,14 +991,29 @@
     cursor: default;
   }
   .service.dragging {
-    opacity: 0.45;
-    transform: scale(0.94);
+    opacity: 0.85;
     cursor: grabbing;
     z-index: 2;
+    box-shadow: var(--shadow);
+    transition: none;
   }
-  .service.drop-target {
-    border-color: var(--accent-strong);
+  /* Insertion marker in the gap where the dragged icon will land. */
+  .service.drop-before::after,
+  .service.drop-after::after {
+    content: '';
+    position: absolute;
+    left: 2px;
+    right: 2px;
+    height: 3px;
+    border-radius: 3px;
+    background: var(--accent-strong);
     box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+  .service.drop-before::after {
+    top: -7px;
+  }
+  .service.drop-after::after {
+    bottom: -7px;
   }
   .service {
     touch-action: none;
