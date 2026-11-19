@@ -9,6 +9,7 @@ pub mod appearance;
 pub mod badges;
 pub mod bridge;
 pub mod config;
+pub mod credentials;
 pub mod host;
 pub mod lifecycle;
 pub mod navigation;
