@@ -5,6 +5,8 @@ import recipeWrapperJs from '../../../src-tauri/inject/recipe-wrapper.js?raw';
 import whatsappWebviewJs from '../../../recipes/whatsapp/webview.js?raw';
 import slackWebviewJs from '../../../recipes/slack/webview.js?raw';
 import gmailWebviewJs from '../../../recipes/gmail/webview.js?raw';
+import mediaJs from '../../../src-tauri/inject/media.js?raw';
+import notificationShimJs from '../../../src-tauri/inject/notification-shim.js?raw';
 
 interface MockEnv {
   window: Record<string, unknown>;
@@ -200,6 +202,85 @@ describe('injected bridge, ferdium shim, and recipe wrapper', () => {
       type: 'badge',
       direct: 1234,
       indirect: 0,
+    });
+  });
+
+  it('media.js tracks getUserMedia active tracks and emits media capturing true/false', async () => {
+    const posted: Array<Record<string, unknown>> = [];
+    const tracks = [
+      { stop: vi.fn(), addEventListener: vi.fn() },
+    ];
+    const mockNav = {
+      mediaDevices: {
+        getUserMedia: vi.fn(async () => ({ getTracks: () => tracks })),
+      },
+    };
+    const win: Record<string, unknown> = {
+      chrome: {
+        webview: {
+          postMessage(raw: string) {
+            posted.push(JSON.parse(raw) as Record<string, unknown>);
+          },
+        },
+      },
+    };
+    new Function('window', 'document', bridgeJs)(win, {});
+    new Function('window', 'navigator', mediaJs)(win, mockNav);
+
+    const stream = (await (mockNav.mediaDevices.getUserMedia as () => Promise<{ getTracks: () => typeof tracks }>)());
+    expect(posted).toEqual([{ ch: 'pingilot', v: 1, type: 'media', capturing: true }]);
+
+    stream.getTracks()[0]?.stop();
+    expect(posted).toEqual([
+      { ch: 'pingilot', v: 1, type: 'media', capturing: true },
+      { ch: 'pingilot', v: 1, type: 'media', capturing: false },
+    ]);
+  });
+
+  it('notification-shim.js posts hidden/fallback notifications and dispatches onclick', async () => {
+    const posted: Array<Record<string, unknown>> = [];
+    const doc = { hidden: true };
+    class FakeSWReg {
+      showNotification(_title: string, _options?: { body?: string; silent?: boolean }) {
+        return Promise.resolve();
+      }
+    }
+    const win: Record<string, unknown> = {
+      ServiceWorkerRegistration: FakeSWReg,
+      chrome: {
+        webview: {
+          postMessage(raw: string) {
+            posted.push(JSON.parse(raw) as Record<string, unknown>);
+          },
+        },
+      },
+    };
+    new Function('window', 'document', bridgeJs)(win, doc);
+    new Function('window', 'document', notificationShimJs)(win, doc);
+
+    const Notif = win.Notification as new (t: string, o?: { body?: string; tag?: string }) => {
+      onclick: ((ev: unknown) => void) | null;
+    };
+    const clicked = vi.fn();
+    const n = new Notif('Alice', { body: 'hi', tag: 't1' });
+    n.onclick = clicked;
+
+    expect(posted).toEqual([
+      { ch: 'pingilot', v: 1, type: 'notification', title: 'Alice', body: 'hi', tag: 't1', silent: false },
+    ]);
+
+    const bridge = win.__pingilot as { _receive: (m: unknown) => void };
+    bridge._receive({ type: 'notificationClick', tag: 't1' });
+    expect(clicked).toHaveBeenCalledOnce();
+
+    await FakeSWReg.prototype.showNotification.call({}, 'SW', { body: 'sw body', silent: true });
+    expect(posted[1]).toEqual({
+      ch: 'pingilot',
+      v: 1,
+      type: 'notification',
+      title: 'SW',
+      body: 'sw body',
+      silent: true,
     });
   });
 });

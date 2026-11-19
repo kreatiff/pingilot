@@ -12,7 +12,9 @@ use pingilot_core::config::ServiceConfig;
 use pingilot_core::recipe::{RecipeManifest, validate_webview_js};
 use serde::Serialize;
 
-use crate::bridge::{BRIDGE_JS, FERDIUM_SHIM_JS, RECIPE_WRAPPER_JS};
+use crate::bridge::{
+    BRIDGE_JS, FERDIUM_SHIM_JS, MEDIA_JS, NOTIFICATION_SHIM_JS, RECIPE_WRAPPER_JS,
+};
 
 macro_rules! bundled_recipe {
     ($id:literal) => {
@@ -195,6 +197,8 @@ pub fn assemble_init_scripts(
         "window.__pingilotAssets = {assets_json};\n{BRIDGE_JS}"
     ));
     scripts.push(FERDIUM_SHIM_JS.to_string());
+    scripts.push(MEDIA_JS.to_string());
+    scripts.push(NOTIFICATION_SHIM_JS.to_string());
 
     if let Some(recipe) = recipe {
         if recipe.assets.contains_key("service.css") {
@@ -342,16 +346,18 @@ mod tests {
         svc.custom_js = Some("window.__after = 1;".into());
 
         let scripts = assemble_init_scripts(Some(slack), &svc);
-        assert_eq!(scripts.len(), 5);
+        assert_eq!(scripts.len(), 7);
         assert!(scripts[0].contains("window.__pingilotAssets"));
         assert!(scripts[0].contains("window.__pingilot"));
         assert!(scripts[1].contains("window.Ferdium"));
-        assert!(scripts[2].contains(r#"{"teamId":"acme"}"#));
-        assert!(!scripts[2].contains("/*__SETTINGS__*/"));
-        assert!(!scripts[2].contains("__RECIPE_ID__"));
-        assert!(!scripts[2].contains("/*__RECIPE_SOURCE__*/"));
-        assert!(scripts[3].contains("CSSStyleSheet"));
-        assert!(scripts[4].contains("window.__after = 1;"));
+        assert!(scripts[2].contains("__pingilotMediaWrapped"));
+        assert!(scripts[3].contains("__pingilotNotifWrapped"));
+        assert!(scripts[4].contains(r#"{"teamId":"acme"}"#));
+        assert!(!scripts[4].contains("/*__SETTINGS__*/"));
+        assert!(!scripts[4].contains("__RECIPE_ID__"));
+        assert!(!scripts[4].contains("/*__RECIPE_SOURCE__*/"));
+        assert!(scripts[5].contains("CSSStyleSheet"));
+        assert!(scripts[6].contains("window.__after = 1;"));
     }
 
     #[test]

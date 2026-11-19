@@ -19,11 +19,9 @@ pub const BRIDGE_JS: &str = include_str!("../inject/bridge.js");
 pub const FERDIUM_SHIM_JS: &str = include_str!("../inject/ferdium-shim.js");
 /// Template that wraps a recipe's `webview.js` (placeholders replaced in Rust).
 pub const RECIPE_WRAPPER_JS: &str = include_str!("../inject/recipe-wrapper.js");
-#[allow(dead_code)] // wired up in M3/M6
 pub const MEDIA_JS: &str = include_str!("../inject/media.js");
-#[allow(dead_code)]
 pub const NOTIFICATION_SHIM_JS: &str = include_str!("../inject/notification-shim.js");
-#[allow(dead_code)]
+#[allow(dead_code)] // wired up in M6
 pub const LOGIN_DETECT_JS: &str = include_str!("../inject/login-detect.js");
 
 #[derive(Debug, Clone, PartialEq, Eq)]

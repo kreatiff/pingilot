@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Media &amp; permissions test</title>
+  </head>
+  <body>
+    <h1>Media &amp; Permissions test</h1>
+    <p>Used by M3/M4. Exercises microphone permission prompt and media track tracking.</p>
+    <button id="mic">Request microphone</button>
+    <button id="stop">Stop tracks</button>
+    <pre id="log"></pre>
+    <script>
+      const log = (m) => (document.getElementById('log').textContent += m + '\n');
+      let currentStream = null;
+      document.getElementById('mic').onclick = async () => {
+        try {
+          currentStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          log('mic granted: ' + currentStream.getTracks().length);
+        } catch (e) {
+          log('mic error: ' + e.name);
+        }
+      };
+      document.getElementById('stop').onclick = () => {
+        if (currentStream) {
+          for (const t of currentStream.getTracks()) t.stop();
+          currentStream = null;
+          log('stopped');
+        }
+      };
+    </script>
+  </body>
+</html>
