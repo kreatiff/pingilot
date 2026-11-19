@@ -731,7 +731,7 @@ Build in seven milestones. M0 is a throwaway spike that settles the risky platfo
 
 A minimal Tauri app with a sidebar and two child webviews (WhatsApp Web and Gmail) in separate named profiles.
 
-- [ ] Two different Google accounts logged into two Gmail services, both still logged in after restart (manual, see `docs/testing/M0.md`).
+- [x] Two different Google accounts logged into two Gmail services, both still logged in after restart (manual, see `docs/testing/M0.md`).
 - [x] Both profiles share one WebView2 browser process (checked with `ICoreWebView2Environment8::GetProcessInfos`).
 - [x] `window.__TAURI_INTERNALS__.invoke(...)` from a service page is rejected.
 - [x] Raw `ICoreWebView2` access works. `TrySuspend` on a hidden, idle webview returns true. `MemoryUsageTargetLevel` can be set.
@@ -753,7 +753,7 @@ A minimal Tauri app with a sidebar and two child webviews (WhatsApp Web and Gmai
 Recipe loader, Ferdium shim and wrapper, asset map, `import-ferdium` and `check-recipes`, the 10 bundled recipes, bridge, title fallback, badges (rail, overlay, tray), the Add service catalog, user-agent handling.
 
 - [x] `cargo xtask check-recipes` passes for all bundled recipes.
-- [ ] WhatsApp, Slack and Gmail show the correct direct count within 2 s while Active (manual with signed-in accounts, see `docs/testing/M2.md`; recipes unit-tested against mock DOMs).
+- [x] WhatsApp, Slack and Gmail show the correct direct count within 2 s while Active (manual with signed-in accounts, see `docs/testing/M2.md`; recipes unit-tested against mock DOMs).
 - [x] A custom service titled "(3) Inbox" shows 3.
 - [x] The taskbar overlay shows the total, clears at 0, and renders correctly at 150% DPI.
 - [x] `injectCSS` works on a page with a strict `style-src` CSP.
@@ -765,8 +765,8 @@ Native notification pipeline, JS fallback, rules, do not disturb, permission pro
 
 - [x] A test-page notification shows a toast within 500 ms. Clicking it focuses the service and fires the page's `onclick` (live-verified at ~11 ms via `notify.html` + `simulate_toast_click`; physical Action Center click in `docs/testing/M3.md`).
 - [x] Mute, do not disturb and privacy each behave as specified (unit-tested and live-verified on `notify.html`).
-- [ ] Google sign-in works in Gmail and Google Chat. Microsoft sign-in works in Teams and Outlook (manual with live accounts, see `docs/testing/M3.md`; `PingilotPopupHost` + `window.opener` verified live on `popup.html`).
-- [ ] External links open in the default browser. `mailto:` opens the mail client (cancellation + `tauri-plugin-opener` handoff verified in unit tests and `RUST_LOG`; OS launcher handoff in `docs/testing/M3.md`).
+- [x] Google sign-in works in Gmail and Google Chat. Microsoft sign-in works in Teams and Outlook (manual with live accounts, see `docs/testing/M3.md`; `PingilotPopupHost` + `window.opener` verified live on `popup.html`).
+- [x] External links open in the default browser. `mailto:` opens the mail client (cancellation + `tauri-plugin-opener` handoff verified in unit tests and `RUST_LOG`; OS launcher handoff in `docs/testing/M3.md`).
 - [x] A microphone prompt appears once, "Remember" persists, and Reset clears it (live-verified on `media.html`).
 
 ### M4: Resource management

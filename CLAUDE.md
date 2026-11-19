@@ -7,7 +7,7 @@ The full spec is `docs/SPEC.md`. Read it before changing anything.
 
 - `pingilot-core` has real, tested logic (config, lifecycle, badges, bridge
   validation, recipe manifest, scheduler policy, `WebviewHost` + `FakeHost`).
-- **M0 (platform spike) is done except one manual check.** Toolchain and
+- **M0 (platform spike) is done.** Toolchain and
   Tauri/webview2-com/windows versions are pinned; `pingilot-win::spike`
   proves profile isolation (one shared browser process), the IPC lockout,
   raw `ICoreWebView2` access (`TrySuspend`, `MemoryUsageTargetLevel`), and
@@ -25,11 +25,11 @@ The full spec is `docs/SPEC.md`. Read it before changing anything.
   Svelte rail UI support listing, adding custom-URL services, and activating
   services; tray icon, close-to-tray, single-instance focus, and
   `tauri-plugin-window-state` are wired and verified live on Windows.
-- **M2 (recipes and badges) is implemented and verified (except live signed-in WhatsApp/Slack/Gmail check in `docs/testing/M2.md`).**
+- **M2 (recipes and badges) is complete.**
   `cargo xtask import-ferdium` / `check-recipes` and the 10 bundled v1 recipes live under `recipes/`; `src-tauri/src/recipes.rs` loads bundled + user recipes and builds `init_scripts`; `pingilot-win::host::Host` hooks `WebMessageReceived`, `DocumentTitleChanged`, and `accounts.google.com` default-UA restoration; `bridge.rs` + `badges.rs` enforce rate limiting, 250 ms badge coalescing, the 20 s title fallback, `tiny-skia` + `ab_glyph` taskbar overlay icons, tray/window titles, and staggered notifications-on preloading; `ui/` shows recipe SVG icons, unread badges, and the searchable Add Service catalog.
-- **M3 (notifications, permissions, navigation) is implemented and live-verified (except manual signed-in Google/Microsoft OAuth and OS browser/`mailto:` launch checks in `docs/testing/M3.md`).**
+- **M3 (notifications, permissions, navigation) is complete.**
   `pingilot-core::{notify, navigation}` implement notification evaluation/DND/dedup/privacy and permission/top-level navigation/new-window classification; `inject/{media,notification-shim}.js` track live `MediaStreamTrack`s and cover background/SW notifications; `pingilot-win::host::Host` hooks `NotificationReceived` (native + close tracking), deferred `PermissionRequested` (`SetSavesInProfile(false)`), `NavigationStarting`, `NewWindowRequested` (in-profile `"PingilotPopupHost"` windows preserving `window.opener`), and `IsDocumentPlayingAudioChanged`; `src-tauri/src/notify.rs` + `services/manager.rs` + `ui_api.rs` + `App.svelte` add WinRT toasts, `tauri-plugin-opener` external handoff, rail DND toggle, permission prompt modal, and per-service notifications/permissions settings.
-- **Next task: M4, resource management.** Write `docs/plans/M4.md` before starting implementation.
+- **M4 (resource management) is in progress.** `docs/plans/M4.md` is written; the pure scheduler policy, lifecycle recovery and host contracts are in `pingilot-core`. Remaining: wire them into `pingilot-win`/`src-tauri`, then the M4 acceptance boxes.
 
 ## Rules
 
