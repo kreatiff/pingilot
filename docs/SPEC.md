@@ -749,12 +749,12 @@ A minimal Tauri app with a sidebar and two child webviews (WhatsApp Web and Gmai
 
 Recipe loader, Ferdium shim and wrapper, asset map, `import-ferdium` and `check-recipes`, the 10 bundled recipes, bridge, title fallback, badges (rail, overlay, tray), the Add service catalog, user-agent handling.
 
-- [ ] `cargo xtask check-recipes` passes for all bundled recipes.
-- [ ] WhatsApp, Slack and Gmail show the correct direct count within 2 s while Active.
-- [ ] A custom service titled "(3) Inbox" shows 3.
-- [ ] The taskbar overlay shows the total, clears at 0, and renders correctly at 150% DPI.
-- [ ] `injectCSS` works on a page with a strict `style-src` CSP.
-- [ ] Unit tests cover the title parser and bridge validation, including malformed and oversized messages.
+- [x] `cargo xtask check-recipes` passes for all bundled recipes.
+- [ ] WhatsApp, Slack and Gmail show the correct direct count within 2 s while Active (manual with signed-in accounts, see `docs/testing/M2.md`; recipes unit-tested against mock DOMs).
+- [x] A custom service titled "(3) Inbox" shows 3.
+- [x] The taskbar overlay shows the total, clears at 0, and renders correctly at 150% DPI.
+- [x] `injectCSS` works on a page with a strict `style-src` CSP.
+- [x] Unit tests cover the title parser and bridge validation, including malformed and oversized messages.
 
 ### M3: Notifications, permissions, navigation
 

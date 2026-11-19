@@ -25,8 +25,9 @@ The full spec is `docs/SPEC.md`. Read it before changing anything.
   Svelte rail UI support listing, adding custom-URL services, and activating
   services; tray icon, close-to-tray, single-instance focus, and
   `tauri-plugin-window-state` are wired and verified live on Windows.
-- **Next task: M2, recipes and badges.** Write `docs/plans/M2.md` before
-  starting implementation.
+- **M2 (recipes and badges) is implemented and verified (except live signed-in WhatsApp/Slack/Gmail check in `docs/testing/M2.md`).**
+  `cargo xtask import-ferdium` / `check-recipes` and the 10 bundled v1 recipes live under `recipes/`; `src-tauri/src/recipes.rs` loads bundled + user recipes and builds `init_scripts`; `pingilot-win::host::Host` hooks `WebMessageReceived`, `DocumentTitleChanged`, and `accounts.google.com` default-UA restoration; `bridge.rs` + `badges.rs` enforce rate limiting, 250 ms badge coalescing, the 20 s title fallback, `tiny-skia` + `ab_glyph` taskbar overlay icons, tray/window titles, and staggered notifications-on preloading; `ui/` shows recipe SVG icons, unread badges, and the searchable Add Service catalog.
+- **Next task: M3, notifications, permissions, and navigation.** Write `docs/plans/M3.md` before starting implementation.
 
 ## Rules
 
