@@ -22,3 +22,6 @@ Thumbs.db
 # Secrets
 .env
 .env.*
+
+# Local e2e harness (not part of the repo)
+/tests/e2e/
