@@ -48,6 +48,8 @@ pub struct ServiceSummary {
     pub notifications_enabled: bool,
     pub audible: bool,
     pub capturing_media: bool,
+    pub unresponsive: bool,
+    pub crash_limited: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -186,6 +188,8 @@ fn summarize_service(
         notifications_enabled: svc.notifications.enabled,
         audible: rt.audible,
         capturing_media: rt.capturing_media,
+        unresponsive: rt.unresponsive,
+        crash_limited: rt.crash_limited,
     }
 }
 
@@ -380,6 +384,102 @@ pub async fn set_modal_open(app: AppHandle, open: bool) -> Result<(), String> {
         let _ = (app, open);
         Ok(())
     }
+}
+
+/// Reload a crashed or unresponsive service (user pressed Reload).
+#[tauri::command]
+pub async fn reload_service(app: AppHandle, id: ServiceId) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let on_ui = app.clone();
+        app.run_on_main_thread(move || {
+            crate::services::manager::runtime::reload_service(&on_ui, id);
+        })
+        .map_err(|err| err.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id);
+        Err("service webviews are Windows-only".into())
+    }
+}
+
+/// User chose "Wait" on the "Not responding" prompt.
+#[tauri::command]
+pub async fn wait_unresponsive_service(app: AppHandle, id: ServiceId) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let on_ui = app.clone();
+        app.run_on_main_thread(move || {
+            crate::services::manager::runtime::wait_unresponsive(&on_ui, id);
+        })
+        .map_err(|err| err.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id);
+        Ok(())
+    }
+}
+
+/// Reserve space at the top of the service area for a sidebar banner, so the
+/// service child `HWND` does not cover it.
+#[tauri::command]
+pub async fn set_top_inset(app: AppHandle, inset: f64) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        app.run_on_main_thread(move || {
+            crate::services::manager::runtime::set_top_inset(inset);
+        })
+        .map_err(|err| err.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, inset);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticsRow {
+    pub id: ServiceId,
+    /// Recipe id only: no user-chosen name, URL or page title, so the table
+    /// is safe to paste into a bug report.
+    pub recipe_id: String,
+    pub state: Lifecycle,
+    pub approx_memory_bytes: Option<u64>,
+    pub unread: u32,
+    pub idle_secs: Option<u64>,
+    pub crash_count: u32,
+}
+
+#[tauri::command]
+pub fn get_diagnostics(state: State<'_, AppState>) -> Vec<DiagnosticsRow> {
+    let now = std::time::Instant::now();
+    let services: Vec<(ServiceId, String)> = state
+        .read_config()
+        .services
+        .iter()
+        .map(|s| (s.id, s.recipe_id.clone()))
+        .collect();
+    services
+        .into_iter()
+        .map(|(id, recipe_id)| {
+            let rt = state.runtime(id);
+            DiagnosticsRow {
+                id,
+                recipe_id,
+                state: rt.state,
+                approx_memory_bytes: rt.approx_memory_bytes,
+                unread: rt.unread.direct,
+                idle_secs: rt
+                    .last_active
+                    .map(|t| now.saturating_duration_since(t).as_secs()),
+                crash_count: rt.crash_count,
+            }
+        })
+        .collect()
 }
 
 #[tauri::command]

@@ -34,6 +34,8 @@ use crate::notify::{
 };
 use crate::state::{AppState, PendingPermissionPrompt};
 
+pub mod resource;
+
 pub struct ServiceManager<H: WebviewHost> {
     host: H,
     active: Option<ServiceId>,
@@ -46,6 +48,9 @@ pub struct ServiceManager<H: WebviewHost> {
     pending_external_urls: Vec<String>,
     pending_prompts: Vec<PendingPermissionPrompt>,
     pending_taskbar_flashes: u32,
+    res: resource::ResourceState,
+    /// Logical px reserved at the top of the service area for a UI banner.
+    top_inset: f64,
 }
 
 impl<H: WebviewHost> ServiceManager<H> {
@@ -62,6 +67,8 @@ impl<H: WebviewHost> ServiceManager<H> {
             pending_external_urls: Vec::new(),
             pending_prompts: Vec::new(),
             pending_taskbar_flashes: 0,
+            res: resource::ResourceState::default(),
+            top_inset: 0.0,
         }
     }
 
@@ -114,7 +121,7 @@ impl<H: WebviewHost> ServiceManager<H> {
         self.modal_open = false;
         self.drive(state, id, lifecycle::Event::Activate, on_event);
         if already_had_webview {
-            if let Err(err) = self.host.set_bounds(id, self.bounds) {
+            if let Err(err) = self.host.set_bounds(id, self.service_bounds()) {
                 tracing::warn!(?err, "ServiceManager: set_bounds failed on activate");
             }
             if was_modal_open && self.active == Some(id) {
@@ -189,22 +196,31 @@ impl<H: WebviewHost> ServiceManager<H> {
     ) -> Vec<BridgeEffect> {
         match event {
             HostEvent::NavigationCompleted => {
-                state.mark_navigated(id, Instant::now());
+                let now = Instant::now();
+                state.mark_navigated(id, now);
+                self.schedule_post_nav_probe(id, now);
                 let ev = lifecycle::Event::NavigationCompleted {
                     selected: self.active == Some(id),
                 };
                 self.drive(state, id, ev, no_sink());
                 Vec::new()
             }
-            HostEvent::ProcessFailed { .. } => {
-                self.bridge.reset(id);
-                state.remove_prompts_for_service(id);
-                self.drive(state, id, lifecycle::Event::ProcessFailed, no_sink());
+            HostEvent::ProcessFailed { kind } => {
+                self.on_process_failed(state, id, kind, Instant::now());
                 Vec::new()
             }
-            HostEvent::SuspendCompleted { .. }
-            | HostEvent::FullScreenChanged { .. }
-            | HostEvent::ScriptResult { .. } => Vec::new(),
+            HostEvent::SuspendCompleted { succeeded } => {
+                self.on_suspend_completed(state, id, succeeded, Instant::now());
+                Vec::new()
+            }
+            HostEvent::FullScreenChanged { fullscreen } => {
+                state.update_runtime(id, |rt| rt.fullscreen = fullscreen);
+                Vec::new()
+            }
+            HostEvent::ScriptResult { token, result } => {
+                self.on_script_result(state, token, &result);
+                Vec::new()
+            }
             HostEvent::WebMessageReceived { message } => {
                 let effects = self.bridge.handle_raw(state, id, &message);
                 for fx in &effects {
@@ -481,9 +497,30 @@ impl<H: WebviewHost> ServiceManager<H> {
     pub fn relayout(&mut self, bounds: Rect) {
         self.bounds = bounds;
         if let Some(id) = self.active {
-            if let Err(err) = self.host.set_bounds(id, bounds) {
+            if let Err(err) = self.host.set_bounds(id, self.service_bounds()) {
                 tracing::warn!(?err, "ServiceManager: set_bounds failed during relayout");
             }
+        }
+    }
+
+    /// The service area minus any banner inset.
+    fn service_bounds(&self) -> Rect {
+        let inset = self.top_inset.clamp(0.0, self.bounds.height);
+        Rect {
+            y: self.bounds.y + inset,
+            height: self.bounds.height - inset,
+            ..self.bounds
+        }
+    }
+
+    /// Reserve `inset` logical px at the top of the service area (banners
+    /// drawn by the sidebar would otherwise sit under the service `HWND`).
+    pub fn set_top_inset(&mut self, inset: f64) {
+        self.top_inset = inset.max(0.0);
+        if let Some(id) = self.active
+            && let Err(err) = self.host.set_bounds(id, self.service_bounds())
+        {
+            tracing::warn!(?err, "ServiceManager: set_bounds failed for top inset");
         }
     }
 
@@ -554,7 +591,7 @@ impl<H: WebviewHost> ServiceManager<H> {
             init_scripts: crate::recipes::assemble_init_scripts(recipe, service),
             zoom: service.zoom,
             visible,
-            bounds: self.bounds,
+            bounds: self.service_bounds(),
             notifications_enabled: service.notifications.enabled,
             permissions: service.permissions.clone(),
             links: service.links,
@@ -666,6 +703,21 @@ pub mod runtime {
         for prompt in prompts {
             let _ = app_handle.emit("permission-requested", &prompt);
         }
+        let notices = with_manager(|m| m.drain_notices()).unwrap_or_default();
+        for notice in notices {
+            match notice {
+                super::resource::UiNotice::StateChanged(id) => {
+                    let _ = app_handle.emit("service-state-changed", id);
+                }
+                super::resource::UiNotice::Unresponsive(id) => {
+                    let _ = app_handle.emit("service-unresponsive", id);
+                    let _ = app_handle.emit("service-state-changed", id);
+                }
+                super::resource::UiNotice::BrowserExited => {
+                    let _ = app_handle.emit("browser-process-exited", ());
+                }
+            }
+        }
         for uri in external_urls {
             if let Err(err) = app_handle.opener().open_url(&uri, None::<&str>) {
                 tracing::warn!(?err, "runtime: failed to open external url");
@@ -731,7 +783,72 @@ pub mod runtime {
         })
     }
 
+    /// `--debug-timers` or `PINGILOT_DEBUG_TIMERS=1` selects the shortened
+    /// scheduler timers (SPEC M4).
+    fn scheduler_config() -> pingilot_core::scheduler::SchedulerConfig {
+        let flag = std::env::args().any(|a| a == "--debug-timers")
+            || std::env::var("PINGILOT_DEBUG_TIMERS").is_ok_and(|v| v == "1");
+        if flag {
+            tracing::info!("scheduler: debug timers enabled");
+            pingilot_core::scheduler::SchedulerConfig::debug_timers()
+        } else {
+            pingilot_core::scheduler::SchedulerConfig::normal()
+        }
+    }
+
+    /// Registers host-wide events and starts the scheduler tick thread. The
+    /// thread only sleeps and posts to the UI thread; all work happens there.
+    fn start_scheduler(app_handle: &AppHandle) {
+        let cfg = scheduler_config();
+        let interval = cfg.tick_interval;
+        let global_app = app_handle.clone();
+        with_manager(|manager| {
+            manager.set_scheduler_config(cfg);
+            manager.host.set_global_event_sink(Rc::new(move |event| {
+                let state = global_app.state::<AppState>();
+                with_manager(|m| m.on_global_event(&state, event, std::time::Instant::now()));
+                flush_side_effects(&global_app);
+            }));
+        });
+        let app = app_handle.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(interval);
+                let app_ui = app.clone();
+                if app
+                    .run_on_main_thread(move || {
+                        let state = app_ui.state::<AppState>();
+                        let sink = event_sink(app_ui.clone());
+                        with_manager(|m| m.tick(&state, std::time::Instant::now(), &sink));
+                        flush_side_effects(&app_ui);
+                        crate::badges::sync_shell_badges(&app_ui);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+
+    pub fn reload_service(app_handle: &AppHandle, id: ServiceId) {
+        let state = app_handle.state::<AppState>();
+        with_manager(|m| m.reload_service(&state, id));
+        flush_side_effects(app_handle);
+    }
+
+    pub fn wait_unresponsive(app_handle: &AppHandle, id: ServiceId) {
+        let state = app_handle.state::<AppState>();
+        with_manager(|m| m.wait_unresponsive(&state, id));
+        let _ = app_handle.emit("service-state-changed", id);
+    }
+
+    pub fn set_top_inset(inset: f64) {
+        with_manager(|manager| manager.set_top_inset(inset));
+    }
+
     pub fn startup(app_handle: &AppHandle) {
+        start_scheduler(app_handle);
         let state = app_handle.state::<AppState>();
         let sink = event_sink(app_handle.clone());
         with_manager(|manager| manager.startup(&state, sink));

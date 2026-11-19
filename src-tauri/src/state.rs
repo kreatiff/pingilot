@@ -47,6 +47,21 @@ pub struct ServiceRuntime {
     pub navigated_at: Option<Instant>,
     pub audible: bool,
     pub capturing_media: bool,
+    /// When the user last had this service active; `None` if never (preloaded).
+    pub last_active: Option<Instant>,
+    /// When the service entered its current lifecycle state.
+    pub state_entered: Instant,
+    pub fullscreen: bool,
+    /// Renderer reported `RenderProcessUnresponsive` and the user has not answered yet.
+    pub unresponsive: bool,
+    /// Crashes seen this run (Diagnostics).
+    pub crash_count: u32,
+    /// Auto-reload budget used up (3 in 10 minutes): the user must press Reload.
+    pub crash_limited: bool,
+    /// Approximate private bytes attributed to this service by the last snapshot.
+    pub approx_memory_bytes: Option<u64>,
+    /// Do not retry `TrySuspend` before this instant.
+    pub suspend_retry_at: Option<Instant>,
 }
 
 impl ServiceRuntime {
@@ -60,6 +75,14 @@ impl ServiceRuntime {
             navigated_at: None,
             audible: false,
             capturing_media: false,
+            last_active: None,
+            state_entered: Instant::now(),
+            fullscreen: false,
+            unresponsive: false,
+            crash_count: 0,
+            crash_limited: false,
+            approx_memory_bytes: None,
+            suspend_retry_at: None,
         }
     }
 }
@@ -168,17 +191,48 @@ impl AppState {
         let entry = guard
             .entry(id)
             .or_insert_with(|| ServiceRuntime::new(state));
+        let changed = entry.state != state;
+        if changed {
+            let now = Instant::now();
+            if entry.state == Lifecycle::Active {
+                entry.last_active = Some(now);
+            }
+            entry.state_entered = now;
+            entry.suspend_retry_at = None;
+        }
         entry.state = state;
+        if state != Lifecycle::Crashed && changed {
+            entry.unresponsive = false;
+            entry.crash_limited = false;
+        }
         if matches!(state, Lifecycle::Unloaded | Lifecycle::Disabled) {
             entry.has_recipe_badge = false;
             entry.navigated_at = None;
             entry.audible = false;
             entry.capturing_media = false;
+            entry.fullscreen = false;
+            entry.approx_memory_bytes = None;
         }
         if state == Lifecycle::Disabled {
             entry.unread = Unread::ZERO;
             entry.dialog_title = None;
             entry.page_title = None;
+        }
+    }
+
+    /// Ids of every service that currently has a webview.
+    pub fn loaded_service_ids(&self) -> Vec<ServiceId> {
+        recover(self.runtime.read())
+            .iter()
+            .filter(|(_, rt)| rt.state.has_webview())
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Update one runtime field under the write lock; no-op for unknown ids.
+    pub fn update_runtime(&self, id: ServiceId, f: impl FnOnce(&mut ServiceRuntime)) {
+        if let Some(entry) = recover(self.runtime.write()).get_mut(&id) {
+            f(entry);
         }
     }
 
