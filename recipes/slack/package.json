@@ -1,0 +1,19 @@
+{
+  "id": "slack",
+  "name": "Slack",
+  "version": "1.0.0",
+  "license": "MIT",
+  "config": {
+    "serviceURL": "https://{teamId}.slack.com",
+    "hasTeamId": true,
+    "urlInputPrefix": "https://",
+    "urlInputSuffix": ".slack.com",
+    "hasNotificationSound": true,
+    "hasDirectMessages": true,
+    "hasIndirectMessages": true
+  },
+  "pingilot": {
+    "internalHosts": ["*.slack.com", "slack-edge.com"],
+    "defaultResources": "KeepAlive"
+  }
+}

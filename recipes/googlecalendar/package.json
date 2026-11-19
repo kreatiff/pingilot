@@ -1,0 +1,14 @@
+{
+  "id": "googlecalendar",
+  "name": "Google Calendar",
+  "version": "1.0.0",
+  "license": "MIT",
+  "config": {
+    "serviceURL": "https://calendar.google.com",
+    "hasDirectMessages": false,
+    "hasIndirectMessages": false
+  },
+  "pingilot": {
+    "authPopupHosts": ["accounts.google.com"]
+  }
+}

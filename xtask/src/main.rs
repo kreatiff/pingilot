@@ -1,24 +1,49 @@
 //! `cargo xtask <command>`: repo automation. See docs/SPEC.md "Recipes" and "Milestones".
 
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
+
+use pingilot_core::recipe::{RecipeManifest, validate_webview_js};
 
 const HELP: &str = "\
 Usage: cargo xtask <command>
 
 Commands:
-  import-ferdium <ferdium-recipes-path> <id>...  Import Ferdium recipes (M2)
-  check-recipes                                 Validate bundled recipes (M2)
+  import-ferdium <ferdium-recipes-path> <id>...  Import Ferdium recipes
+  check-recipes                                  Validate bundled recipes
   serve-test-pages                               Serve tests/pages on localhost
-  package                                       Build the signed installer (M5)
-  help                                          Show this message
+  package                                        Build the signed installer (M5)
+  help                                           Show this message
 ";
 
 /// Fixed port so manual and live-verification runs can target the local test
 /// pages without extra configuration.
 const PORT: u16 = 4731;
+
+const MIT_NOTICE: &str = "\
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the \"Software\"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,7 +52,8 @@ fn main() -> ExitCode {
             print!("{HELP}");
             ExitCode::SUCCESS
         }
-        Some(cmd @ ("import-ferdium" | "check-recipes")) => not_yet(cmd, "M2"),
+        Some("import-ferdium") => import_ferdium(&args[1..]),
+        Some("check-recipes") => check_recipes(),
         Some("serve-test-pages") => serve_test_pages(),
         Some(cmd @ "package") => not_yet(cmd, "M5"),
         Some(other) => {
@@ -40,6 +66,278 @@ fn main() -> ExitCode {
 fn not_yet(cmd: &str, milestone: &str) -> ExitCode {
     eprintln!("`{cmd}` is not implemented yet. It lands in {milestone} (see docs/SPEC.md).");
     ExitCode::FAILURE
+}
+
+fn repo_root() -> Result<PathBuf, String> {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "xtask has no parent directory".to_string())
+}
+
+fn check_recipes() -> ExitCode {
+    let root = match repo_root() {
+        Ok(root) => root.join("recipes"),
+        Err(err) => {
+            eprintln!("check-recipes failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match check_recipes_in_dir(&root) {
+        Ok(count) => {
+            println!("Validated {count} recipes in {}", root.display());
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("check-recipes failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn import_ferdium(args: &[String]) -> ExitCode {
+    if args.len() < 2 {
+        eprintln!("Usage: cargo xtask import-ferdium <ferdium-recipes-path> <id>...");
+        return ExitCode::FAILURE;
+    }
+    let source_root = Path::new(&args[0]);
+    let dest_root = match repo_root() {
+        Ok(root) => root.join("recipes"),
+        Err(err) => {
+            eprintln!("import-ferdium failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match import_ferdium_from(source_root, &dest_root, &args[1..]) {
+        Ok(()) => {
+            println!("Imported {} recipe(s)", args.len() - 1);
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("import-ferdium failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn read_non_empty(path: &Path) -> Result<String, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|err| format!("missing or unreadable {}: {err}", path.display()))?;
+    if text.trim().is_empty() {
+        return Err(format!("{} is empty", path.display()));
+    }
+    Ok(text)
+}
+
+fn check_recipes_in_dir(recipes_root: &Path) -> Result<usize, String> {
+    if !recipes_root.is_dir() {
+        return Err(format!(
+            "recipes directory not found: {}",
+            recipes_root.display()
+        ));
+    }
+    let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+    let entries = fs::read_dir(recipes_root)
+        .map_err(|err| format!("failed to read {}: {err}", recipes_root.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("failed to read entry: {err}"))?;
+        let path = entry.path();
+        if path.is_dir() {
+            let id = entry.file_name().to_string_lossy().into_owned();
+            dirs.push((id, path));
+        }
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut count = 0usize;
+    for (id, dir) in dirs {
+        for required in [
+            "package.json",
+            "webview.js",
+            "icon.svg",
+            "LICENSE",
+            "SOURCE",
+        ] {
+            let _ = read_non_empty(&dir.join(required))?;
+        }
+        let manifest_text = read_non_empty(&dir.join("package.json"))?;
+        let _: serde_json::Value = serde_json::from_str(&manifest_text)
+            .map_err(|err| format!("{id}/package.json invalid JSON: {err}"))?;
+        let manifest = RecipeManifest::from_json(&manifest_text)
+            .map_err(|err| format!("{id}/package.json: {err}"))?;
+        manifest
+            .validate(&id)
+            .map_err(|err| format!("{id}/package.json: {err}"))?;
+
+        let webview_js = read_non_empty(&dir.join("webview.js"))?;
+        validate_webview_js(&webview_js).map_err(|err| format!("{id}/webview.js: {err}"))?;
+        count += 1;
+    }
+
+    if count == 0 {
+        return Err(format!("no recipes found in {}", recipes_root.display()));
+    }
+    Ok(count)
+}
+
+fn import_ferdium_from(
+    source_root: &Path,
+    dest_recipes_root: &Path,
+    ids: &[String],
+) -> Result<(), String> {
+    if ids.is_empty() {
+        return Err("at least one recipe id is required".into());
+    }
+    fs::create_dir_all(dest_recipes_root)
+        .map_err(|err| format!("failed to create {}: {err}", dest_recipes_root.display()))?;
+
+    let upstream_repo = git_output(source_root, &["remote", "get-url", "origin"])
+        .unwrap_or_else(|| source_root.display().to_string());
+    let commit =
+        git_output(source_root, &["rev-parse", "HEAD"]).unwrap_or_else(|| "local".to_string());
+
+    for id in ids {
+        let src_dir = if source_root.join("recipes").join(id).is_dir() {
+            source_root.join("recipes").join(id)
+        } else if source_root.join(id).is_dir() {
+            source_root.join(id)
+        } else {
+            return Err(format!(
+                "recipe {id} not found under {}",
+                source_root.display()
+            ));
+        };
+
+        let manifest_text = read_non_empty(&src_dir.join("package.json"))?;
+        let manifest = RecipeManifest::from_json(&manifest_text)
+            .map_err(|err| format!("{id}/package.json: {err}"))?;
+        manifest
+            .validate(id)
+            .map_err(|err| format!("{id}/package.json: {err}"))?;
+
+        let webview_js = read_non_empty(&src_dir.join("webview.js"))?;
+        validate_webview_js(&webview_js).map_err(|err| format!("{id}/webview.js: {err}"))?;
+        let _ = read_non_empty(&src_dir.join("icon.svg"))?;
+
+        let index_path = src_dir.join("index.js");
+        if index_path.is_file() {
+            let index_js = fs::read_to_string(&index_path).unwrap_or_default();
+            if has_custom_index_logic(&index_js) {
+                eprintln!(
+                    "warning: {id}/index.js has custom logic (e.g. overrideUserAgent); port it to pingilot in package.json"
+                );
+            }
+        }
+
+        let dst_dir = dest_recipes_root.join(id);
+        fs::create_dir_all(&dst_dir)
+            .map_err(|err| format!("failed to create {}: {err}", dst_dir.display()))?;
+
+        fs::copy(src_dir.join("package.json"), dst_dir.join("package.json"))
+            .map_err(|err| format!("copy {id}/package.json: {err}"))?;
+        fs::copy(src_dir.join("webview.js"), dst_dir.join("webview.js"))
+            .map_err(|err| format!("copy {id}/webview.js: {err}"))?;
+        fs::copy(src_dir.join("icon.svg"), dst_dir.join("icon.svg"))
+            .map_err(|err| format!("copy {id}/icon.svg: {err}"))?;
+
+        for entry in fs::read_dir(&src_dir)
+            .map_err(|err| format!("failed to read {}: {err}", src_dir.display()))?
+        {
+            let entry = entry.map_err(|err| format!("failed to read entry: {err}"))?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if matches!(
+                name.as_str(),
+                "package.json" | "webview.js" | "icon.svg" | "index.js"
+            ) {
+                continue;
+            }
+            if name.ends_with(".css") || name.ends_with(".js") {
+                fs::copy(&path, dst_dir.join(&name))
+                    .map_err(|err| format!("copy {id}/{name}: {err}"))?;
+            }
+        }
+
+        let license = if src_dir.join("LICENSE").is_file() {
+            fs::read_to_string(src_dir.join("LICENSE")).unwrap_or_else(|_| MIT_NOTICE.into())
+        } else if source_root.join("LICENSE").is_file() {
+            fs::read_to_string(source_root.join("LICENSE")).unwrap_or_else(|_| MIT_NOTICE.into())
+        } else {
+            MIT_NOTICE.to_string()
+        };
+        fs::write(dst_dir.join("LICENSE"), license)
+            .map_err(|err| format!("write {id}/LICENSE: {err}"))?;
+
+        let source_meta = format!("repo: {upstream_repo}\ncommit: {commit}\nrecipe: {id}\n");
+        fs::write(dst_dir.join("SOURCE"), source_meta)
+            .map_err(|err| format!("write {id}/SOURCE: {err}"))?;
+    }
+
+    Ok(())
+}
+
+fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn has_custom_index_logic(source: &str) -> bool {
+    let stripped = strip_js_comments_and_whitespace(source);
+    !matches!(
+        stripped.as_str(),
+        "" | "module.exports=Ferdium=>Ferdium"
+            | "module.exports=Ferdium=>Ferdium;"
+            | "module.exports=(Ferdium)=>Ferdium"
+            | "module.exports=(Ferdium)=>Ferdium;"
+            | "module.exports=Ferdi=>Ferdi"
+            | "module.exports=Ferdi=>Ferdi;"
+            | "module.exports=(Ferdi)=>Ferdi"
+            | "module.exports=(Ferdi)=>Ferdi;"
+    )
+}
+
+fn strip_js_comments_and_whitespace(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let ch = source[i..].chars().next().unwrap_or_default();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// Minimal static file server for `tests/pages`, used by manual and live
@@ -144,4 +442,68 @@ fn serve_path(root: &Path, request_path: &str) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     file.read_to_end(&mut body).ok()?;
     Some(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_and_check_round_trip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let upstream = dir.path().join("ferdium-recipes");
+        let recipe_src = upstream.join("recipes/slack");
+        fs::create_dir_all(&recipe_src).expect("mkdir");
+        fs::write(
+            recipe_src.join("package.json"),
+            r#"{"id":"slack","name":"Slack","version":"1.0.0","config":{"serviceURL":"https://{teamId}.slack.com","hasTeamId":true}}"#,
+        )
+        .expect("write pkg");
+        fs::write(
+            recipe_src.join("webview.js"),
+            "module.exports = (Ferdium) => { Ferdium.loop(() => Ferdium.setBadge(1, 0)); };",
+        )
+        .expect("write webview");
+        fs::write(recipe_src.join("icon.svg"), "<svg></svg>").expect("write icon");
+        fs::write(recipe_src.join("service.css"), "body { color: inherit; }").expect("write css");
+        fs::write(
+            recipe_src.join("index.js"),
+            "module.exports = Ferdium => Ferdium;",
+        )
+        .expect("write index");
+
+        let dest = dir.path().join("recipes");
+        import_ferdium_from(&upstream, &dest, &["slack".into()]).expect("import");
+
+        assert!(dest.join("slack/service.css").is_file());
+        assert!(dest.join("slack/LICENSE").is_file());
+        assert!(dest.join("slack/SOURCE").is_file());
+        assert!(!dest.join("slack/index.js").exists());
+        assert_eq!(check_recipes_in_dir(&dest).expect("check"), 1);
+    }
+
+    #[test]
+    fn detects_custom_index_js_and_rejects_electron() {
+        assert!(!has_custom_index_logic(
+            "// pass-through\nmodule.exports = Ferdium => Ferdium;"
+        ));
+        assert!(has_custom_index_logic(
+            "module.exports = Ferdium => class Slack extends Ferdium { overrideUserAgent() { return 'x'; } };"
+        ));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let upstream = dir.path().join("upstream");
+        let bad = upstream.join("bad");
+        fs::create_dir_all(&bad).expect("mkdir");
+        fs::write(
+            bad.join("package.json"),
+            r#"{"id":"bad","name":"Bad","version":"1.0.0","config":{"serviceURL":"https://bad.example"}}"#,
+        )
+        .expect("write pkg");
+        fs::write(bad.join("webview.js"), "require('electron');").expect("write bad js");
+        fs::write(bad.join("icon.svg"), "<svg/>").expect("write icon");
+
+        let dest = dir.path().join("out");
+        assert!(import_ferdium_from(&upstream, &dest, &["bad".into()]).is_err());
+    }
 }

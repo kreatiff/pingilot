@@ -1,0 +1,14 @@
+{
+  "id": "gmail",
+  "name": "Gmail",
+  "version": "1.0.0",
+  "license": "MIT",
+  "config": {
+    "serviceURL": "https://mail.google.com",
+    "hasDirectMessages": true
+  },
+  "pingilot": {
+    "authPopupHosts": ["accounts.google.com"],
+    "badgeFromTitle": true
+  }
+}

@@ -107,6 +107,58 @@ pub enum RecipeError {
     WebSecurityDisabled,
     #[error("this recipe needs a team id")]
     MissingTeamId,
+    #[error("webview.js uses unsupported API: {0}")]
+    UnsupportedWebviewJs(String),
+}
+
+/// Ferdium recipe APIs supported by `src-tauri/inject/ferdium-shim.js`.
+pub const ALLOWED_FERDIUM_APIS: &[&str] = &[
+    "setBadge",
+    "setDialogTitle",
+    "loop",
+    "safeParseInt",
+    "isImage",
+    "injectCSS",
+    "injectJSUnsafe",
+    "onNotify",
+    "handleDarkMode",
+    "clearStorageData",
+    "releaseServiceWorkers",
+    "initialize",
+];
+
+/// Validate a recipe's `webview.js` against the supported Ferdium shim surface.
+pub fn validate_webview_js(source: &str) -> Result<(), RecipeError> {
+    if source.contains("require('electron')") || source.contains("require(\"electron\")") {
+        return Err(RecipeError::UnsupportedWebviewJs(
+            "require('electron')".into(),
+        ));
+    }
+    if source.contains("ipcRenderer") {
+        return Err(RecipeError::UnsupportedWebviewJs("ipcRenderer".into()));
+    }
+    for prefix in ["Ferdium.", "Ferdi."] {
+        let mut offset = 0usize;
+        while let Some(pos) = source[offset..].find(prefix) {
+            let abs_pos = offset + pos;
+            let prev_is_ident = abs_pos > 0 && {
+                let b = source.as_bytes()[abs_pos - 1];
+                b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+            };
+            let after_dot = &source[abs_pos + prefix.len()..];
+            if !prev_is_ident {
+                let ident: String = after_dot
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !ident.is_empty() && !ALLOWED_FERDIUM_APIS.contains(&ident.as_str()) {
+                    return Err(RecipeError::UnsupportedWebviewJs(ident));
+                }
+            }
+            offset = abs_pos + prefix.len();
+        }
+    }
+    Ok(())
 }
 
 impl RecipeManifest {
@@ -245,5 +297,35 @@ mod tests {
     fn semver_check() {
         assert!(is_semver("1.0.0") && is_semver("2.10.3-beta.1"));
         assert!(!is_semver("1.0") && !is_semver("v1.0.0") && !is_semver("1.0.x"));
+    }
+
+    #[test]
+    fn webview_js_validation() {
+        let ok_js = r#"
+            const path = require('path');
+            module.exports = (Ferdium) => {
+                Ferdium.injectCSS(path.join(__dirname, 'service.css'));
+                Ferdium.loop(() => {
+                    const n = Ferdium.safeParseInt('3');
+                    Ferdium.setBadge(n, 0);
+                });
+            };
+        "#;
+        assert!(validate_webview_js(ok_js).is_ok());
+
+        assert_eq!(
+            validate_webview_js("const e = require('electron');"),
+            Err(RecipeError::UnsupportedWebviewJs(
+                "require('electron')".into()
+            ))
+        );
+        assert_eq!(
+            validate_webview_js("ipcRenderer.send('ping');"),
+            Err(RecipeError::UnsupportedWebviewJs("ipcRenderer".into()))
+        );
+        assert_eq!(
+            validate_webview_js("Ferdium.openNewWindow('https://x');"),
+            Err(RecipeError::UnsupportedWebviewJs("openNewWindow".into()))
+        );
     }
 }

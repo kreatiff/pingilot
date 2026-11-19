@@ -1,0 +1,14 @@
+{
+  "id": "googlechat",
+  "name": "Google Chat",
+  "version": "1.0.0",
+  "license": "MIT",
+  "config": {
+    "serviceURL": "https://mail.google.com/chat/u/0/",
+    "hasDirectMessages": true,
+    "hasIndirectMessages": true
+  },
+  "pingilot": {
+    "authPopupHosts": ["accounts.google.com"]
+  }
+}

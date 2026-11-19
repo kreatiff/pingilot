@@ -1,0 +1,14 @@
+{
+  "id": "telegram",
+  "name": "Telegram",
+  "version": "1.0.0",
+  "license": "MIT",
+  "config": {
+    "serviceURL": "https://web.telegram.org/k/",
+    "hasDirectMessages": true,
+    "hasIndirectMessages": true
+  },
+  "pingilot": {
+    "defaultResources": "KeepAlive"
+  }
+}

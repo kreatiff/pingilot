@@ -1,0 +1,15 @@
+{
+  "id": "msteams",
+  "name": "Microsoft Teams",
+  "version": "1.0.0",
+  "license": "MIT",
+  "config": {
+    "serviceURL": "https://teams.microsoft.com",
+    "hasDirectMessages": true,
+    "hasIndirectMessages": true
+  },
+  "pingilot": {
+    "authPopupHosts": ["login.microsoftonline.com"],
+    "defaultResources": "KeepAlive"
+  }
+}

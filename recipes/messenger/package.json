@@ -1,0 +1,10 @@
+{
+  "id": "messenger",
+  "name": "Messenger",
+  "version": "1.0.0",
+  "license": "MIT",
+  "config": {
+    "serviceURL": "https://www.messenger.com",
+    "hasDirectMessages": true
+  }
+}

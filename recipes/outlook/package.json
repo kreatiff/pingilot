@@ -1,0 +1,13 @@
+{
+  "id": "outlook",
+  "name": "Outlook",
+  "version": "1.0.0",
+  "license": "MIT",
+  "config": {
+    "serviceURL": "https://outlook.office.com/mail/",
+    "hasDirectMessages": true
+  },
+  "pingilot": {
+    "authPopupHosts": ["login.microsoftonline.com", "login.live.com"]
+  }
+}

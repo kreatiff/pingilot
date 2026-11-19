@@ -1,0 +1,14 @@
+{
+  "id": "discord",
+  "name": "Discord",
+  "version": "1.0.0",
+  "license": "MIT",
+  "config": {
+    "serviceURL": "https://discord.com/app",
+    "hasDirectMessages": true,
+    "hasIndirectMessages": true
+  },
+  "pingilot": {
+    "defaultResources": "KeepAlive"
+  }
+}
