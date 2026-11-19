@@ -18,9 +18,15 @@ The full spec is `docs/SPEC.md`. Read it before changing anything.
   solve for real before it can notify from a `Background` service). The one
   box nothing here can check — two Google accounts surviving a restart —
   needs a human; see `docs/testing/M0.md`.
-- **Next task: M1, the core shell.** Follow (or write) `docs/plans/M1.md`;
-  `pingilot-win::spike` is throwaway and should not survive into M1's real
-  `ServiceManager`/`WebviewHost` beyond the techniques it proved.
+- **M1 (core shell) is complete.** `pingilot-win::host::Host` implements
+  `WebviewHost` with per-service child `HWND`s, named profiles on the shared
+  WebView2 environment, and DPI-aware bounds conversion; `ServiceManager` and
+  `AppState` manage service lifecycle and config persistence; `ui_api` +
+  Svelte rail UI support listing, adding custom-URL services, and activating
+  services; tray icon, close-to-tray, single-instance focus, and
+  `tauri-plugin-window-state` are wired and verified live on Windows.
+- **Next task: M2, recipes and badges.** Write `docs/plans/M2.md` before
+  starting implementation.
 
 ## Rules
 

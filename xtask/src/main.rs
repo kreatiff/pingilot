@@ -16,8 +16,8 @@ Commands:
   help                                          Show this message
 ";
 
-/// Fixed so the M0 spike (`pingilot-win::spike`) can point at it without
-/// any config plumbing.
+/// Fixed port so manual and live-verification runs can target the local test
+/// pages without extra configuration.
 const PORT: u16 = 4731;
 
 fn main() -> ExitCode {
@@ -42,10 +42,10 @@ fn not_yet(cmd: &str, milestone: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Minimal static file server for `tests/pages`, used by manual and M0 spike
-/// testing (notifications, the badge title fallback, strict CSP, popups,
-/// media). GET-only, no keep-alive, loopback only: this is a dev tool, not
-/// part of the shipped app (SPEC D10: Pingilot itself makes no network calls).
+/// Minimal static file server for `tests/pages`, used by manual and live
+/// testing in M1-M3 (notifications, the badge title fallback, strict CSP,
+/// popups, media). GET-only, no keep-alive, loopback only: this is a dev tool,
+/// not part of the shipped app (SPEC D10: Pingilot itself makes no network calls).
 fn serve_test_pages() -> ExitCode {
     let root = match test_pages_root() {
         Ok(root) => root,

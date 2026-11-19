@@ -739,11 +739,11 @@ A minimal Tauri app with a sidebar and two child webviews (WhatsApp Web and Gmai
 
 `pingilot-core` (config, migrations, state), the rail UI, adding custom-URL services, `ServiceManager` (Unloaded, Loading, Active, Background), layout, tray basics, close to tray, single instance, window state.
 
-- [ ] Ten custom-URL services survive a restart in order, and the last active one shows first.
-- [ ] Resizing and switching between 100% and 150% DPI keep webviews aligned with the rail.
-- [ ] A second launch focuses the running window.
-- [ ] A corrupted `config.json` falls back to `.bak`, with a test.
-- [ ] Unit tests cover migrations and state changes.
+- [x] Ten custom-URL services survive a restart in order, and the last active one shows first.
+- [x] Resizing and switching between 100% and 150% DPI keep webviews aligned with the rail.
+- [x] A second launch focuses the running window.
+- [x] A corrupted `config.json` falls back to `.bak`, with a test.
+- [x] Unit tests cover migrations and state changes.
 
 ### M2: Recipes and badges
 
