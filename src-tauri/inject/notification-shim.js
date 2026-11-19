@@ -131,15 +131,23 @@
   WrappedNotification.prototype = Native ? Native.prototype : ShimNotification.prototype;
   Object.defineProperty(WrappedNotification, 'permission', {
     get() {
-      if (window.__pingilotUseJsNotifications === true || !Native) return 'granted';
+      if (window.__pingilotUseJsNotifications === true || !Native || Native.permission === 'default') {
+        return 'granted';
+      }
       return Native.permission;
     },
   });
   WrappedNotification.requestPermission = (cb) => {
-    const p =
-      window.__pingilotUseJsNotifications === true || !Native
-        ? Promise.resolve('granted')
-        : Native.requestPermission();
+    let p;
+    if (window.__pingilotUseJsNotifications === true || !Native) {
+      p = Promise.resolve('granted');
+    } else if (Native.permission === 'default') {
+      p = Promise.resolve(Native.requestPermission())
+        .catch(() => {})
+        .then(() => 'granted');
+    } else {
+      p = Native.requestPermission();
+    }
     if (typeof cb === 'function') p.then(cb);
     return p;
   };

@@ -45,12 +45,12 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
     COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2, ICoreWebView2_8, ICoreWebView2_24,
-    ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2Environment10,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2, ICoreWebView2_8, ICoreWebView2_13,
+    ICoreWebView2_24, ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2Environment10,
     ICoreWebView2NavigationStartingEventArgs, ICoreWebView2NewWindowRequestedEventArgs,
     ICoreWebView2Notification, ICoreWebView2NotificationReceivedEventArgs,
     ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs3,
-    ICoreWebView2Settings2, ICoreWebView2WebMessageReceivedEventArgs,
+    ICoreWebView2Profile4, ICoreWebView2Settings2, ICoreWebView2WebMessageReceivedEventArgs,
     ICoreWebView2WebResourceRequestedEventArgs,
 };
 use webview2_com::{
@@ -60,12 +60,17 @@ use webview2_com::{
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, NotificationCloseRequestedEventHandler,
     NotificationReceivedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    TrySuspendCompletedHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
-    WindowCloseRequestedEventHandler, take_pwstr,
+    SetPermissionStateCompletedHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegSetValueExW,
+};
+use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GetClientRect, HWND_TOP, IsWindow, MoveWindow, RegisterClassExW, SW_HIDE, SW_SHOWNA,
@@ -97,6 +102,7 @@ struct PendingPermission {
 
 struct ServiceEntry {
     hwnd: HWND,
+    url: String,
     bounds: Rect,
     visible: bool,
     memory_low: bool,
@@ -184,6 +190,7 @@ impl WebviewHost for Host {
             id,
             ServiceEntry {
                 hwnd,
+                url: spec.url.clone(),
                 bounds: spec.bounds,
                 visible: spec.visible,
                 memory_low: false,
@@ -450,6 +457,12 @@ impl WebviewHost for Host {
         let services = self.services.borrow();
         let entry = services.get(&id).ok_or(HostError::NotFound)?;
         entry.perm_state.borrow_mut().notifications_enabled = enabled;
+        if let Some(controller) = &entry.controller {
+            // SAFETY: `controller` is a live WebView2 controller on the UI thread.
+            if let Ok(webview) = unsafe { controller.CoreWebView2() } {
+                sync_profile_notification_permission(&webview, &entry.url, enabled);
+            }
+        }
         Ok(())
     }
 
@@ -596,6 +609,7 @@ fn setup_new_controller(
         pending_permissions,
         on_event: on_event.clone(),
     };
+    let notifications_enabled = perm_ctx.perm_state.borrow().notifications_enabled;
     let permission_handler = make_permission_handler(perm_ctx.clone());
 
     apply_bounds_optional(hwnd, Some(controller), state.bounds, state.scale);
@@ -690,6 +704,8 @@ fn setup_new_controller(
             init_scripts.push_front("window.__pingilotUseJsNotifications = true;".into());
         }
 
+        sync_profile_notification_permission(&webview, &url, notifications_enabled);
+
         add_scripts_then_navigate(webview, init_scripts, HSTRING::from(url.as_str()));
     }
     if state.memory_low {
@@ -769,9 +785,6 @@ fn make_permission_handler(
             };
             // SAFETY: `args` is the live event-args COM object handed to us for this call.
             unsafe {
-                if let Ok(args3) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
-                    let _ = args3.SetSavesInProfile(false);
-                }
                 let mut raw_kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
                 args.PermissionKind(&mut raw_kind)?;
                 let mut uri_raw = windows::core::PWSTR::null();
@@ -802,6 +815,10 @@ fn make_permission_handler(
                         COREWEBVIEW2_PERMISSION_STATE_DENY
                     })?;
                     return Ok(());
+                }
+
+                if let Ok(args3) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                    let _ = args3.SetSavesInProfile(false);
                 }
 
                 let resolution = {
@@ -1455,6 +1472,120 @@ fn environment_from_controller(
             .cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2>()?
             .Environment()?;
         environment.cast::<ICoreWebView2Environment10>()
+    }
+}
+
+/// Registers the process AUMID and writes `HKCU\Software\Classes\AppUserModelId\<app_id>`
+/// so Windows Action Center / WinRT toast notifications are delivered instead of dropped.
+pub fn register_aumid(app_id: &str, display_name: &str, icon_path: Option<&std::path::Path>) {
+    let to_wide_z_bytes = |s: &str| -> Vec<u8> {
+        let mut wide: Vec<u16> = s.encode_utf16().collect();
+        wide.push(0);
+        wide.into_iter().flat_map(u16::to_le_bytes).collect()
+    };
+
+    let app_id_h = HSTRING::from(app_id);
+    // SAFETY: `app_id_h` is a valid null-terminated UTF-16 string alive across this call.
+    if let Err(err) = unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(app_id_h.as_ptr())) }
+    {
+        warn!(
+            ?err,
+            "WebviewHost: SetCurrentProcessExplicitAppUserModelID failed"
+        );
+    }
+
+    let subkey = HSTRING::from(format!("Software\\Classes\\AppUserModelId\\{app_id}"));
+    let mut key = HKEY::default();
+    // SAFETY: `subkey` is valid UTF-16 and `key` receives the opened handle.
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut key,
+            None,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        warn!(
+            code = status.0,
+            "WebviewHost: failed to register HKCU AppUserModelId key"
+        );
+        return;
+    }
+
+    let display_bytes = to_wide_z_bytes(display_name);
+    // SAFETY: `key` is a valid opened HKCU registry handle and `display_bytes` is null-terminated UTF-16.
+    let _ = unsafe {
+        RegSetValueExW(
+            key,
+            windows::core::w!("DisplayName"),
+            None,
+            REG_SZ,
+            Some(&display_bytes),
+        )
+    };
+    if let Some(path_str) = icon_path.and_then(|p| p.to_str()) {
+        let icon_bytes = to_wide_z_bytes(path_str);
+        // SAFETY: `key` is a valid opened HKCU registry handle and `icon_bytes` is null-terminated UTF-16.
+        let _ = unsafe {
+            RegSetValueExW(
+                key,
+                windows::core::w!("IconUri"),
+                None,
+                REG_SZ,
+                Some(&icon_bytes),
+            )
+        };
+    }
+    // SAFETY: `key` was opened by `RegCreateKeyExW` above.
+    let _ = unsafe { RegCloseKey(key) };
+}
+
+fn sync_profile_notification_permission(webview: &ICoreWebView2, service_url: &str, enabled: bool) {
+    let Ok(parsed) = url::Url::parse(service_url) else {
+        return;
+    };
+    let origin = parsed.origin().ascii_serialization();
+    if origin.is_empty() || origin == "null" {
+        return;
+    }
+    let Ok(webview13) = webview.cast::<ICoreWebView2_13>() else {
+        return;
+    };
+    // SAFETY: `webview13` is a live WebView2 object on the UI thread and `origin_h` stays live
+    // across `SetPermissionState`.
+    unsafe {
+        let Ok(profile) = webview13.Profile() else {
+            return;
+        };
+        let Ok(profile4) = profile.cast::<ICoreWebView2Profile4>() else {
+            return;
+        };
+        let state = if enabled {
+            COREWEBVIEW2_PERMISSION_STATE_ALLOW
+        } else {
+            COREWEBVIEW2_PERMISSION_STATE_DENY
+        };
+        let origin_h = HSTRING::from(origin.as_str());
+        let handler = SetPermissionStateCompletedHandler::create(Box::new(|res| {
+            if let Err(err) = res {
+                warn!(?err, "WebviewHost: SetPermissionState failed");
+            }
+            Ok(())
+        }));
+        if let Err(err) = profile4.SetPermissionState(
+            COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
+            PCWSTR(origin_h.as_ptr()),
+            state,
+            &handler,
+        ) {
+            warn!(?err, "WebviewHost: SetPermissionState call failed");
+        }
     }
 }
 

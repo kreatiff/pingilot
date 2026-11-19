@@ -350,4 +350,28 @@ describe('injected bridge, ferdium shim, and recipe wrapper', () => {
       silent: true,
     });
   });
+
+  it('notification-shim.js reports granted when native permission starts at default', async () => {
+    class NativeDefaultNotification {
+      static permission = 'default';
+      static requestPermission = vi.fn(async () => 'default');
+    }
+    const win: Record<string, unknown> = {
+      Notification: NativeDefaultNotification,
+      chrome: { webview: { postMessage() {} } },
+    };
+    const doc = { hidden: false };
+    new Function('window', 'document', bridgeJs)(win, doc);
+    new Function('window', 'document', notificationShimJs)(win, doc);
+
+    const Wrapped = win.Notification as {
+      permission: string;
+      requestPermission: (cb?: (p: string) => void) => Promise<string>;
+    };
+    expect(Wrapped.permission).toBe('granted');
+    const cb = vi.fn();
+    await expect(Wrapped.requestPermission(cb)).resolves.toBe('granted');
+    expect(NativeDefaultNotification.requestPermission).toHaveBeenCalledOnce();
+    expect(cb).toHaveBeenCalledWith('granted');
+  });
 });

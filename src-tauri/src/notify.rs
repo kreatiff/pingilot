@@ -200,8 +200,40 @@ pub fn local_minute_of_day() -> u16 {
 }
 
 #[cfg(windows)]
+static REGISTER_AUMID: std::sync::Once = std::sync::Once::new();
+
+#[cfg(windows)]
+pub fn ensure_aumid_registered(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+
+    REGISTER_AUMID.call_once(|| {
+        let icon_path = app.path().app_data_dir().ok().and_then(|dir| {
+            let _ = std::fs::create_dir_all(&dir);
+            let dest = dir.join("toast-icon.png");
+            if dest.exists()
+                || std::fs::write(&dest, include_bytes!("../icons/128x128.png")).is_ok()
+            {
+                Some(dest)
+            } else {
+                None
+            }
+        });
+        pingilot_win::host::register_aumid(
+            app.config().identifier.as_str(),
+            "Pingilot",
+            icon_path.as_deref(),
+        );
+    });
+}
+
+#[cfg(not(windows))]
+pub fn ensure_aumid_registered(_app: &tauri::AppHandle) {}
+
+#[cfg(windows)]
 pub fn show_os_toast(app: &tauri::AppHandle, toast_id: u64, spec: &ToastSpec) {
     use tauri_winrt_notification::{Sound, Toast};
+
+    ensure_aumid_registered(app);
 
     let build_toast = |app_id: &str| {
         let mut toast = Toast::new(app_id).title(&spec.title);
