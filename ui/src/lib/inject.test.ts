@@ -205,6 +205,73 @@ describe('injected bridge, ferdium shim, and recipe wrapper', () => {
     });
   });
 
+  it('gmail recipe ignores category/label .aim .bsU badges when Inbox has 0 unread', () => {
+    const runGmail = (
+      title: string,
+      hash: string,
+      inboxBadgeText: string | null,
+      hasInboxRow = true,
+    ) => {
+      const posted: Array<Record<string, unknown>> = [];
+      let loopFn: (() => void) | null = null;
+      const inboxRow = hasInboxRow
+        ? {
+            querySelector: (sel: string) =>
+              sel === '.bsU' && inboxBadgeText !== null ? { textContent: inboxBadgeText } : null,
+          }
+        : null;
+      const doc = {
+        adoptedStyleSheets: [],
+        readyState: 'complete',
+        title,
+        addEventListener: () => {},
+        querySelector: (sel: string) => {
+          if (sel === '.aHS-bnt, [data-tooltip="Inbox"]') return inboxRow;
+          if (sel === '.aim .bsU') return { textContent: '14' };
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const win: Record<string, unknown> = {
+        __pingilotAssets: {},
+        location: { hash },
+        chrome: {
+          webview: {
+            postMessage(raw: string) {
+              posted.push(JSON.parse(raw) as Record<string, unknown>);
+            },
+          },
+        },
+      };
+      const setIntervalSpy = vi.fn((fn: () => void) => {
+        loopFn = fn;
+        return 1;
+      });
+      new Function('window', 'document', bridgeJs)(win, doc);
+      new Function('window', 'document', 'setInterval', ferdiumShimJs)(win, doc, setIntervalSpy);
+      const wrapped = recipeWrapperJs
+        .replaceAll('__RECIPE_ID__', 'gmail')
+        .replaceAll('__RECIPE_VERSION__', '1.0.0')
+        .replaceAll('/*__SETTINGS__*/ {}', '{}')
+        .replaceAll('/*__RECIPE_SOURCE__*/', gmailWebviewJs);
+      new Function('window', 'document', wrapped)(win, doc);
+      if (loopFn) (loopFn as () => void)();
+      return posted;
+    };
+
+    const zeroPosted = runGmail('Purchases (14) - user@example.com', '#category/purchases', null);
+    expect(zeroPosted).toContainEqual({ ch: 'pingilot', v: 1, type: 'badge', direct: 0, indirect: 0 });
+
+    const sevenPosted = runGmail('Inbox (7) - user@example.com', '#inbox', '7');
+    expect(sevenPosted).toContainEqual({
+      ch: 'pingilot',
+      v: 1,
+      type: 'badge',
+      direct: 7,
+      indirect: 0,
+    });
+  });
+
   it('media.js tracks getUserMedia active tracks and emits media capturing true/false', async () => {
     const posted: Array<Record<string, unknown>> = [];
     const tracks = [
