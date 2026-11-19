@@ -137,6 +137,22 @@
     unlistenBrowser?.();
   });
 
+  // Escape closes the dialogs that are safe to dismiss. A permission request
+  // is never dismissed by accident: it needs an explicit Allow or Deny.
+  function onWindowKeydown(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.defaultPrevented || currentPrompt) return;
+    if (settingsService) void closeServiceSettings();
+    else if (showDiagnostics) void toggleDiagnostics(false);
+    else if (showAddForm) {
+      if (selectedRecipe !== null) selectedRecipe = null;
+      else void toggleAddForm(false);
+    }
+  }
+
+  function focusOnMount(node: HTMLElement) {
+    node.focus();
+  }
+
   function initial(name: string): string {
     return name.trim().charAt(0).toUpperCase() || '?';
   }
@@ -339,6 +355,8 @@
   webviews, which cover everything right of the rail. Modals hide the active
   service webview so they can use the full window.
 -->
+<svelte:window onkeydown={onWindowKeydown} />
+
 <div class="shell">
   <nav class="rail" aria-label="Services">
     <div class="logo" title="Pingilot">
@@ -354,6 +372,8 @@
           class:active={service.active}
           class:dimmed={service.state === 'unloaded' || service.state === 'disabled'}
           title={service.name}
+          aria-label={service.name}
+          aria-current={service.active ? 'true' : undefined}
           onclick={() => onActivate(service.id)}
         >
           {#if service.iconSvg}
@@ -379,19 +399,27 @@
         type="button"
         data-testid="dnd-toggle"
         title={dnd.enabled ? 'Do Not Disturb: On' : 'Do Not Disturb: Off'}
+        aria-label="Do Not Disturb"
         aria-pressed={dnd.enabled}
         onclick={onToggleDnd}
       >
-        {dnd.enabled ? '🔕' : '🔔'}
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M6 9a6 6 0 0 1 12 0c0 6 2 7.5 2 7.5H4S6 15 6 9z" />
+          <path d="M10 20a2 2 0 0 0 4 0" />
+          {#if dnd.enabled}<path d="M4 4l16 16" />{/if}
+        </svg>
       </button>
       <button
         class="rail-btn"
         type="button"
         data-testid="diagnostics-btn"
         title="Diagnostics"
+        aria-label="Diagnostics"
         onclick={() => toggleDiagnostics(!showDiagnostics)}
       >
-        📊
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 20V10M12 20V4M19 20v-7" />
+        </svg>
       </button>
       {#if activeService}
         <button
@@ -399,18 +427,25 @@
           type="button"
           data-testid="service-settings-btn"
           title="Service settings"
+          aria-label="Service settings"
           onclick={() => openServiceSettings(activeService.id)}
         >
-          ⚙
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path
+              d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"
+            />
+          </svg>
         </button>
       {/if}
       <button
         class="add"
         type="button"
         title="Add service"
+        aria-label="Add service"
         onclick={() => toggleAddForm(!showAddForm)}
       >
-        +
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
       </button>
     </div>
   </nav>
@@ -428,7 +463,7 @@
   {/if}
 
   {#if currentPrompt}
-    <div class="add-dialog" data-testid="permission-dialog">
+    <div class="add-dialog" role="alertdialog" aria-label="Permission request" data-testid="permission-dialog">
       <div class="dialog-header">
         <h2>Permission request</h2>
       </div>
@@ -447,13 +482,13 @@
         <button type="button" data-testid="perm-deny" onclick={() => answerPermissionPrompt(false)}>
           Deny
         </button>
-        <button type="button" data-testid="perm-allow" onclick={() => answerPermissionPrompt(true)}>
+        <button type="button" class="primary" data-testid="perm-allow" onclick={() => answerPermissionPrompt(true)}>
           Allow
         </button>
       </div>
     </div>
   {:else if settingsService}
-    <div class="add-dialog" data-testid="service-settings-dialog">
+    <div class="add-dialog" role="dialog" aria-label="Service settings" data-testid="service-settings-dialog">
       <div class="dialog-header">
         <h2>{settingsService.name} settings</h2>
         <button type="button" class="ghost" onclick={closeServiceSettings}>Close</button>
@@ -515,7 +550,7 @@
       {/if}
     </div>
   {:else if unresponsiveService}
-    <div class="add-dialog" data-testid="unresponsive-dialog">
+    <div class="add-dialog" role="alertdialog" aria-label="Not responding" data-testid="unresponsive-dialog">
       <div class="dialog-header">
         <h2>Not responding</h2>
       </div>
@@ -536,6 +571,7 @@
         </button>
         <button
           type="button"
+          class="primary"
           data-testid="unresponsive-reload"
           onclick={() => onReload(unresponsiveService.id)}
         >
@@ -544,7 +580,7 @@
       </div>
     </div>
   {:else if showDiagnostics}
-    <div class="add-dialog diag" data-testid="diagnostics-dialog">
+    <div class="add-dialog diag" role="dialog" aria-label="Diagnostics" data-testid="diagnostics-dialog">
       <div class="dialog-header">
         <h2>Diagnostics</h2>
         <button type="button" class="ghost" onclick={() => toggleDiagnostics(false)}>Close</button>
@@ -560,7 +596,7 @@
           {#each diagnostics as row (row.id)}
             <tr>
               <td>{services.find((s) => s.id === row.id)?.name ?? row.recipeId}</td>
-              <td>{row.state}</td>
+              <td><span class="pill {row.state}">{row.state}</span></td>
               <td>{formatBytes(row.approxMemoryBytes)}</td>
               <td>{row.unread}</td>
               <td>{formatIdle(row.idleSecs)}</td>
@@ -573,14 +609,14 @@
         <p class="error">{modalError}</p>
       {/if}
       <div class="actions">
-        <button type="button" data-testid="copy-diagnostics" onclick={copyDiagnostics}>
+        <button type="button" class="primary" data-testid="copy-diagnostics" onclick={copyDiagnostics}>
           {copied ? 'Copied' : 'Copy diagnostics'}
         </button>
       </div>
       <p class="meta">The copied text lists recipe types only, never names, URLs or page titles.</p>
     </div>
   {:else if showAddForm}
-    <div class="add-dialog">
+    <div class="add-dialog" role="dialog" aria-label="Add service">
       {#if selectedRecipe === null}
         <div class="dialog-header">
           <h2>Add service</h2>
@@ -591,6 +627,8 @@
           type="search"
           bind:value={recipeSearch}
           placeholder="Search services..."
+          aria-label="Search services"
+          use:focusOnMount
         />
         <div class="catalog">
           {#each filteredRecipes as recipe (recipe.id)}
@@ -648,14 +686,14 @@
           {/if}
           <div class="actions">
             <button type="button" onclick={() => toggleAddForm(false)}>Cancel</button>
-            <button type="submit">Add</button>
+            <button type="submit" class="primary">Add</button>
           </div>
         </form>
       {/if}
     </div>
   {:else if crashedActive}
     <main class="empty crash" data-testid="crash-overlay">
-      <h1>{crashedActive.name} crashed</h1>
+      <h1>{crashedActive.name} stopped unexpectedly</h1>
       {#if crashedActive.crashLimited}
         <p>It crashed 3 times in 10 minutes, so automatic reloading has stopped.</p>
       {:else}
@@ -664,6 +702,7 @@
       <div class="actions">
         <button
           type="button"
+          class="primary"
           data-testid="crash-reload"
           onclick={() => onReload(crashedActive.id)}
         >
@@ -673,8 +712,18 @@
     </main>
   {:else if services.length === 0}
     <main class="empty">
-      <h1>Pingilot</h1>
-      <p>Add your first service.</p>
+      <div class="empty-logo">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2z" />
+        </svg>
+      </div>
+      <h1>Welcome to Pingilot</h1>
+      <p>Put all your web apps in one fast workspace.</p>
+      <div class="actions">
+        <button type="button" class="primary" onclick={() => toggleAddForm(true)}>
+          Add your first service
+        </button>
+      </div>
       {#if info}
         <p class="meta">v{info.version}</p>
       {/if}
@@ -688,47 +737,89 @@
     grid-template-columns: var(--rail-width) 1fr;
     height: 100vh;
   }
+
+  /* ---- Rail ---------------------------------------------------------- */
   .rail {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
-    padding: 12px 0;
+    gap: 10px;
+    padding: 14px 0 12px;
     background: var(--rail-bg);
     border-right: 1px solid var(--border);
   }
+  .logo {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    background: var(--accent-soft);
+  }
   .logo svg {
-    width: 32px;
-    height: 32px;
+    width: 22px;
+    height: 22px;
     fill: var(--accent);
   }
   .services {
     flex: 1;
+    min-height: 0;
+    width: 100%;
     display: flex;
     flex-direction: column;
     gap: 8px;
     align-items: center;
     overflow-y: auto;
-    padding: 4px 0;
+    overflow-x: hidden;
+    padding: 6px 0;
+    scrollbar-width: thin;
   }
   .service {
     position: relative;
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
-    border: 1px solid transparent;
+    flex: none;
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
     background: var(--bg);
     color: var(--text);
     cursor: pointer;
     display: grid;
     place-items: center;
     padding: 0;
+    transition:
+      background-color var(--t) ease,
+      border-color var(--t) ease,
+      transform var(--t) ease,
+      opacity var(--t) ease;
+  }
+  .service:hover {
+    background: var(--hover);
+    transform: translateY(-1px);
+  }
+  .service:active {
+    transform: none;
   }
   .service.active {
     border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  /* Active marker on the rail's inner edge. */
+  .service.active::before {
+    content: '';
+    position: absolute;
+    left: -11px;
+    top: 9px;
+    bottom: 9px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
   }
   .service.dimmed {
     opacity: 0.5;
+  }
+  .service.dimmed:hover {
+    opacity: 0.8;
   }
   .recipe-icon {
     width: 24px;
@@ -737,96 +828,210 @@
   }
   .avatar {
     font-weight: 600;
+    font-size: 16px;
   }
   .unread-badge {
     position: absolute;
-    top: -4px;
+    top: -5px;
     right: -6px;
     min-width: 16px;
     height: 16px;
+    box-sizing: border-box;
     padding: 0 4px;
     border-radius: 999px;
-    background: #dc2626;
+    background: var(--danger-solid);
     color: #fff;
     font-size: 10px;
     font-weight: 700;
     line-height: 16px;
     text-align: center;
+    box-shadow: 0 0 0 2px var(--rail-bg);
   }
   .unread-dot {
     position: absolute;
-    top: -2px;
-    right: -2px;
-    width: 9px;
-    height: 9px;
+    top: -3px;
+    right: -3px;
+    width: 10px;
+    height: 10px;
     border-radius: 999px;
-    background: #dc2626;
+    background: var(--danger-solid);
+    box-shadow: 0 0 0 2px var(--rail-bg);
   }
   .badge {
     position: absolute;
-    bottom: -4px;
-    right: -4px;
-    font-size: 11px;
+    bottom: -5px;
+    right: -5px;
+    width: 16px;
+    height: 16px;
+    display: grid;
+    place-items: center;
+    border-radius: 999px;
+    background: var(--rail-bg);
+    border: 1px solid var(--border);
+    font-size: 9px;
+    line-height: 1;
   }
   .rail-footer {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    width: 40px;
   }
   .rail-btn {
     width: 36px;
-    height: 32px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--text);
-    font-size: 15px;
+    height: 34px;
+    border-radius: 9px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
     cursor: pointer;
     display: grid;
     place-items: center;
     padding: 0;
+    transition:
+      background-color var(--t) ease,
+      color var(--t) ease;
+  }
+  .rail-btn svg,
+  .add svg {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .rail-btn:hover {
+    background: var(--hover);
+    color: var(--text);
   }
   .rail-btn.dnd-active {
-    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-strong);
   }
   .add {
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
-    border: 1px dashed var(--border);
+    width: 42px;
+    height: 42px;
+    margin-top: 4px;
+    border-radius: 12px;
+    border: 1px dashed var(--border-strong);
     background: transparent;
     color: var(--muted);
-    font-size: 22px;
     cursor: pointer;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    transition:
+      border-color var(--t) ease,
+      color var(--t) ease,
+      background-color var(--t) ease;
   }
+  .add svg {
+    width: 20px;
+    height: 20px;
+  }
+  .add:hover {
+    border-color: var(--accent);
+    color: var(--accent-strong);
+    background: var(--accent-soft);
+  }
+
+  /* Keyboard focus is always visible; mouse clicks don't draw a ring. */
+  .service:focus-visible,
+  .rail-btn:focus-visible,
+  .add:focus-visible,
+  .catalog-item:focus-visible,
+  .add-dialog button:focus-visible,
+  .banner button:focus-visible,
+  .add-dialog input:focus-visible,
+  .empty button:focus-visible {
+    outline: none;
+    box-shadow: var(--ring);
+  }
+
+  /* ---- Empty and crash states ---------------------------------------- */
   .empty {
     display: grid;
     place-content: center;
+    justify-items: center;
+    gap: 6px;
     text-align: center;
     color: var(--muted);
+    padding: 24px;
+  }
+  .empty-logo {
+    width: 64px;
+    height: 64px;
+    border-radius: 20px;
+    background: var(--accent-soft);
+    display: grid;
+    place-items: center;
+    margin-bottom: 8px;
+  }
+  .empty-logo svg {
+    width: 36px;
+    height: 36px;
+    fill: var(--accent);
   }
   .empty h1 {
     color: var(--text);
-    margin: 0 0 8px;
+    margin: 0;
+    font-size: 22px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .empty p {
+    margin: 0;
+    font-size: 14px;
+  }
+  .empty .actions {
+    margin-top: 14px;
   }
   .meta {
     font-size: 12px;
     color: var(--muted);
     margin: 0;
+    line-height: 1.4;
   }
+  .crash .actions {
+    justify-content: center;
+    margin-top: 14px;
+  }
+
+  /* ---- Dialogs ------------------------------------------------------- */
   .add-dialog {
     align-self: start;
-    margin: 24px;
-    padding: 16px;
+    justify-self: center;
+    margin: 40px 24px;
+    padding: 20px;
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: 12px;
-    width: 440px;
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow);
+    width: 460px;
     max-width: calc(100% - 48px);
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
+    animation: pop var(--t-slow) ease-out;
+  }
+  .add-dialog.diag {
+    width: 680px;
+  }
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
   }
   .dialog-header {
     display: flex;
@@ -836,33 +1041,46 @@
   }
   .dialog-header h2 {
     margin: 0;
-    font-size: 15px;
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.005em;
     color: var(--text);
   }
   .settings-section {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding-top: 8px;
+    gap: 10px;
+    padding-top: 14px;
     border-top: 1px solid var(--border);
   }
   .settings-section h3 {
     margin: 0;
-    font-size: 13px;
-    color: var(--text);
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
   }
   .prompt-text {
     margin: 0;
-    font-size: 13px;
+    font-size: 14px;
     color: var(--text);
-    line-height: 1.4;
+    line-height: 1.5;
   }
   .checkbox-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     font-size: 13px;
     color: var(--text);
+    cursor: pointer;
+  }
+  .add-dialog input[type='checkbox'] {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--accent-strong);
+    cursor: pointer;
   }
   .perm-list {
     list-style: none;
@@ -876,122 +1094,178 @@
   .perm-list li {
     display: flex;
     justify-content: space-between;
-    padding: 4px 8px;
-    border-radius: 6px;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
     background: var(--rail-bg);
+    text-transform: capitalize;
   }
   .perm-decision {
     color: var(--muted);
-    text-transform: capitalize;
   }
-  .search {
+
+  /* ---- Add service --------------------------------------------------- */
+  .search,
+  .add-form input:not([type='checkbox']) {
     font: inherit;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
+    font-size: 14px;
+    padding: 8px 11px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
     background: var(--bg);
     color: var(--text);
+    min-width: 0;
+    transition: border-color var(--t) ease;
+  }
+  .search:hover,
+  .add-form input:not([type='checkbox']):hover {
+    border-color: var(--muted);
+  }
+  .search:focus,
+  .add-form input:not([type='checkbox']):focus {
+    border-color: var(--accent-strong);
+  }
+  .add-form input:not([type='checkbox']) {
+    flex: 1;
   }
   .catalog {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
-    max-height: 320px;
+    max-height: 340px;
     overflow-y: auto;
+    padding: 2px;
   }
   .catalog-item {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 6px;
-    padding: 12px 8px;
+    gap: 8px;
+    padding: 14px 8px 12px;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 10px;
     background: var(--rail-bg);
     color: var(--text);
     font: inherit;
     font-size: 12px;
     cursor: pointer;
     text-align: center;
+    transition:
+      border-color var(--t) ease,
+      background-color var(--t) ease,
+      transform var(--t) ease;
+  }
+  .catalog-item:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    transform: translateY(-1px);
   }
   .catalog-icon {
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
   }
   .catalog-custom {
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
     display: grid;
     place-items: center;
-    font-size: 20px;
+    font-size: 22px;
     color: var(--muted);
   }
   .add-form {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 14px;
   }
   .add-form label {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
     font-size: 12px;
+    font-weight: 500;
     color: var(--muted);
   }
   .add-form label.checkbox {
     flex-direction: row;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 400;
     color: var(--text);
-  }
-  .add-form input:not([type='checkbox']) {
-    font: inherit;
-    padding: 6px 8px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg);
-    color: var(--text);
-    flex: 1;
-    min-width: 0;
+    cursor: pointer;
   }
   .team-row {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
   }
   .affix {
-    font-size: 12px;
+    font-size: 13px;
     color: var(--muted);
   }
+
+  /* ---- Buttons ------------------------------------------------------- */
   .actions {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
   }
-  .add-dialog button:not(.catalog-item) {
+  .add-dialog button:not(.catalog-item),
+  .banner button,
+  .empty button {
     font: inherit;
-    padding: 6px 12px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: var(--rail-bg);
+    font-size: 13px;
+    padding: 7px 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
     color: var(--text);
     cursor: pointer;
+    transition:
+      background-color var(--t) ease,
+      border-color var(--t) ease,
+      color var(--t) ease;
+  }
+  .add-dialog button:not(.catalog-item):hover,
+  .banner button:hover,
+  .empty button:hover {
+    background: var(--hover);
+  }
+  .add-dialog button.primary,
+  .empty button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+  }
+  .add-dialog button.primary:hover,
+  .empty button.primary:hover {
+    background: var(--accent-strong);
+    border-color: var(--accent-strong);
   }
   .add-dialog button:disabled {
-    opacity: 0.5;
+    opacity: 0.45;
     cursor: default;
   }
   .add-dialog button.ghost {
-    border: none;
+    border-color: transparent;
     background: transparent;
     color: var(--muted);
-    padding: 4px 6px;
+    padding: 5px 8px;
+  }
+  .add-dialog button.ghost:hover {
+    color: var(--text);
+    background: var(--hover);
   }
   .error {
-    color: #c0392b;
+    color: var(--danger);
+    background: var(--danger-bg);
+    border-radius: var(--radius-sm);
+    padding: 7px 10px;
     font-size: 12px;
     margin: 0;
   }
+
+  /* ---- Banner -------------------------------------------------------- */
   .banner {
     position: absolute;
     top: 0;
@@ -1004,39 +1278,71 @@
     justify-content: space-between;
     gap: 12px;
     padding: 0 16px;
-    background: var(--rail-bg);
-    border-bottom: 1px solid var(--border);
+    background: var(--accent-soft);
+    border-bottom: 1px solid var(--accent);
     color: var(--text);
     font-size: 13px;
   }
   .banner button {
-    background: none;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    color: var(--text);
     padding: 4px 10px;
-    cursor: pointer;
   }
-  .crash .actions {
-    justify-content: center;
-    margin-top: 12px;
-  }
-  .add-dialog.diag {
-    width: 640px;
-  }
+
+  /* ---- Diagnostics --------------------------------------------------- */
   .diag-table {
     width: 100%;
     border-collapse: collapse;
     font-size: 13px;
+    font-variant-numeric: tabular-nums;
   }
   .diag-table th,
   .diag-table td {
     text-align: left;
-    padding: 4px 8px;
+    padding: 8px 10px;
     border-bottom: 1px solid var(--border);
   }
   .diag-table th {
     color: var(--muted);
-    font-weight: 500;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+  .diag-table tbody tr:hover {
+    background: var(--hover);
+  }
+  .diag-table td:nth-child(n + 3),
+  .diag-table th:nth-child(n + 3) {
+    text-align: right;
+  }
+  .pill {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--rail-bg);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    text-transform: capitalize;
+  }
+  .pill.active {
+    background: var(--ok-bg);
+    color: var(--ok);
+    border-color: transparent;
+  }
+  .pill.crashed {
+    background: var(--danger-bg);
+    color: var(--danger);
+    border-color: transparent;
+  }
+  .pill.background {
+    color: var(--text);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      transition: none !important;
+      animation: none !important;
+    }
   }
 </style>
