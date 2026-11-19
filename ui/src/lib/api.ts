@@ -358,3 +358,8 @@ export async function updateSettings(settings: AppSettings): Promise<AppSettings
 export async function openRecipesFolder(): Promise<void> {
   await invoke('open_recipes_folder');
 }
+
+/** Third-party licence texts bundled with the app. */
+export async function getLicenses(): Promise<string> {
+  return invoke<string>('get_licenses');
+}

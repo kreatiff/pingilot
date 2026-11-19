@@ -207,6 +207,12 @@ pub fn ensure_aumid_registered(app: &tauri::AppHandle) {
     use tauri::Manager as _;
 
     REGISTER_AUMID.call_once(|| {
+        // Installed (release) builds get their toast identity from the installer's
+        // Start menu shortcut; only dev builds need the registry fallback.
+        if !cfg!(debug_assertions) {
+            pingilot_win::host::set_process_aumid(app.config().identifier.as_str());
+            return;
+        }
         let icon_path = app.path().app_data_dir().ok().and_then(|dir| {
             let _ = std::fs::create_dir_all(&dir);
             let dest = dir.join("toast-icon.png");

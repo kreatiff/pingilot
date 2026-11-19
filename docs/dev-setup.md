@@ -26,4 +26,12 @@ pnpm tauri build      # release build and NSIS installer
 ## Toasts in dev builds (M3)
 
 Windows toasts need an AppUserModelID backed by a Start menu shortcut. The
-installer creates it. For dev builds, M3 documents a one-time shortcut setup here.
+installer creates it. Debug builds register the AUMID in `HKCU\Software\Classes\AppUserModelId` at startup instead, so no shortcut is needed; release builds rely on the installer's shortcut.
+
+## Installer and licences (M5)
+
+```sh
+cargo xtask licenses          # regenerate src-tauri/resources/THIRD_PARTY_LICENSES.txt
+cargo xtask licenses --check  # CI: fails if it is stale (run after any dependency change)
+cargo xtask package           # pnpm tauri build + 20 MiB size check (Windows)
+```

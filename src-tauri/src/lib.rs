@@ -67,6 +67,7 @@ pub fn run() {
             ui_api::get_settings,
             ui_api::update_settings,
             ui_api::open_recipes_folder,
+            ui_api::get_licenses,
             ui_api::reorder_service,
             ui_api::remove_service,
         ])

@@ -30,6 +30,7 @@
     getSettings,
     updateSettings,
     openRecipesFolder,
+    getLicenses,
     getHotkeyStatus,
     type AppSettings,
     type DiagnosticsRow,
@@ -284,6 +285,19 @@
     // Shown next to the field, not twice.
     hotkeyError = settingsError;
     settingsError = null;
+  }
+
+  let licensesText = $state<string | null>(null);
+  async function toggleLicenses() {
+    if (licensesText !== null) {
+      licensesText = null;
+      return;
+    }
+    try {
+      licensesText = await getLicenses();
+    } catch (err) {
+      settingsError = String(err);
+    }
   }
 
   async function onOpenRecipes() {
@@ -1080,8 +1094,16 @@
               <p class="meta">A fast workspace browser for Windows, built with Tauri and WebView2.</p>
               <p class="meta">
                 Bundled service recipes are adapted from the Ferdium project and used under the MIT
-                licence. Third-party licences ship with the installer.
+                licence. Other third-party code is listed below.
               </p>
+              <div class="actions">
+                <button type="button" data-testid="show-licenses" onclick={toggleLicenses}>
+                  {licensesText === null ? 'Show third-party licences' : 'Hide third-party licences'}
+                </button>
+              </div>
+              {#if licensesText !== null}
+                <pre class="licenses" data-testid="licenses-text">{licensesText}</pre>
+              {/if}
             </div>
           {/if}
         </div>
@@ -1989,6 +2011,19 @@
   .recipe-name img {
     width: 18px;
     height: 18px;
+  }
+  .licenses {
+    margin: 10px 0 0;
+    max-height: 220px;
+    overflow: auto;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg);
+    font-size: 11px;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    user-select: text;
   }
   .about h3 {
     margin: 0 0 6px;

@@ -1836,15 +1836,9 @@ fn environment_from_controller(
     }
 }
 
-/// Registers the process AUMID and writes `HKCU\Software\Classes\AppUserModelId\<app_id>`
-/// so Windows Action Center / WinRT toast notifications are delivered instead of dropped.
-pub fn register_aumid(app_id: &str, display_name: &str, icon_path: Option<&std::path::Path>) {
-    let to_wide_z_bytes = |s: &str| -> Vec<u8> {
-        let mut wide: Vec<u16> = s.encode_utf16().collect();
-        wide.push(0);
-        wide.into_iter().flat_map(u16::to_le_bytes).collect()
-    };
-
+/// Sets this process's AppUserModelID. The installer's Start menu shortcut
+/// carries the same id, which is what makes toasts activate the app.
+pub fn set_process_aumid(app_id: &str) {
     let app_id_h = HSTRING::from(app_id);
     // SAFETY: `app_id_h` is a valid null-terminated UTF-16 string alive across this call.
     if let Err(err) = unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(app_id_h.as_ptr())) }
@@ -1854,6 +1848,19 @@ pub fn register_aumid(app_id: &str, display_name: &str, icon_path: Option<&std::
             "WebviewHost: SetCurrentProcessExplicitAppUserModelID failed"
         );
     }
+}
+
+/// Dev-build fallback: sets the process AUMID and writes
+/// `HKCU\Software\Classes\AppUserModelId\<app_id>` so toasts are delivered
+/// without the installer's shortcut. Installed builds only call [`set_process_aumid`].
+pub fn register_aumid(app_id: &str, display_name: &str, icon_path: Option<&std::path::Path>) {
+    let to_wide_z_bytes = |s: &str| -> Vec<u8> {
+        let mut wide: Vec<u16> = s.encode_utf16().collect();
+        wide.push(0);
+        wide.into_iter().flat_map(u16::to_le_bytes).collect()
+    };
+
+    set_process_aumid(app_id);
 
     let subkey = HSTRING::from(format!("Software\\Classes\\AppUserModelId\\{app_id}"));
     let mut key = HKEY::default();

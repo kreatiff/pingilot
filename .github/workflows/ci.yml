@@ -46,6 +46,32 @@ jobs:
       - run: pnpm --dir ui build
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Third-party licence file is current
+        run: cargo xtask licenses --check
+
+  installer:
+    name: Installer (Windows)
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --audit-level high
+      # Builds the NSIS installer and fails if it is over the 20 MB budget.
+      # Unsigned until a code-signing certificate exists (docs/plans/M5.md).
+      - run: cargo xtask package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pingilot-installer
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
 
   deny:
     name: Licenses and advisories

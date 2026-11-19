@@ -8,6 +8,8 @@ use std::process::{Command, ExitCode};
 
 use pingilot_core::recipe::{RecipeManifest, validate_webview_js};
 
+mod licenses;
+
 const HELP: &str = "\
 Usage: cargo xtask <command>
 
@@ -15,7 +17,8 @@ Commands:
   import-ferdium <ferdium-recipes-path> <id>...  Import Ferdium recipes
   check-recipes                                  Validate bundled recipes
   serve-test-pages                               Serve tests/pages on localhost
-  package                                        Build the signed installer (M5)
+  licenses [--check]                             Write (or verify) the third-party licence file
+  package                                        Build the NSIS installer and check its size
   help                                           Show this message
 ";
 
@@ -55,7 +58,8 @@ fn main() -> ExitCode {
         Some("import-ferdium") => import_ferdium(&args[1..]),
         Some("check-recipes") => check_recipes(),
         Some("serve-test-pages") => serve_test_pages(),
-        Some(cmd @ "package") => not_yet(cmd, "M5"),
+        Some("licenses") => licenses_command(args.get(1).map(String::as_str)),
+        Some("package") => package(),
         Some(other) => {
             eprintln!("unknown command: {other}\n\n{HELP}");
             ExitCode::FAILURE
@@ -63,9 +67,112 @@ fn main() -> ExitCode {
     }
 }
 
-fn not_yet(cmd: &str, milestone: &str) -> ExitCode {
-    eprintln!("`{cmd}` is not implemented yet. It lands in {milestone} (see docs/SPEC.md).");
-    ExitCode::FAILURE
+/// Installer size budget from the spec (20 MB, without the WebView2 bootstrapper).
+const INSTALLER_BUDGET_BYTES: u64 = 20 * 1024 * 1024;
+
+fn licenses_command(flag: Option<&str>) -> ExitCode {
+    let check = match flag {
+        None => false,
+        Some("--check") => true,
+        Some(other) => {
+            eprintln!("unknown option: {other}\n\n{HELP}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match write_or_check_licenses(check) {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("licenses failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn write_or_check_licenses(check: bool) -> Result<String, String> {
+    let root = repo_root()?;
+    let text = licenses::generate(&root)?;
+    let path = licenses::output_path(&root);
+    if check {
+        let current = fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        if current != text {
+            return Err(format!(
+                "{} is out of date; run `cargo xtask licenses` and commit it",
+                path.display()
+            ));
+        }
+        return Ok(format!("{} is up to date", path.display()));
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    }
+    fs::write(&path, &text).map_err(|err| format!("{}: {err}", path.display()))?;
+    Ok(format!("Wrote {} ({} bytes)", path.display(), text.len()))
+}
+
+/// Builds the installer with `pnpm tauri build`, then enforces the size budget.
+/// Signing is not done here: it needs a certificate (see docs/plans/M5.md).
+fn package() -> ExitCode {
+    match run_package() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("package failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_package() -> Result<(), String> {
+    let root = repo_root()?;
+    write_or_check_licenses(true)?;
+    let status = if cfg!(windows) {
+        Command::new("cmd")
+            .args(["/C", "pnpm", "tauri", "build"])
+            .current_dir(&root)
+            .status()
+    } else {
+        Command::new("pnpm")
+            .args(["tauri", "build"])
+            .current_dir(&root)
+            .status()
+    }
+    .map_err(|err| format!("could not run pnpm: {err}"))?;
+    if !status.success() {
+        return Err("pnpm tauri build failed".into());
+    }
+    let installer = newest_installer(&root.join("target/release/bundle/nsis"))?;
+    let size = fs::metadata(&installer)
+        .map_err(|err| format!("{}: {err}", installer.display()))?
+        .len();
+    println!("Installer: {} ({size} bytes)", installer.display());
+    check_installer_size(size)
+}
+
+fn newest_installer(dir: &Path) -> Result<PathBuf, String> {
+    let mut installers: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(dir)
+        .map_err(|err| format!("{}: {err}", dir.display()))?
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "exe"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    installers.sort();
+    installers
+        .pop()
+        .map(|(_, path)| path)
+        .ok_or_else(|| format!("no installer found in {}", dir.display()))
+}
+
+fn check_installer_size(bytes: u64) -> Result<(), String> {
+    if bytes > INSTALLER_BUDGET_BYTES {
+        return Err(format!(
+            "installer is {bytes} bytes, over the {INSTALLER_BUDGET_BYTES} byte (20 MB) budget"
+        ));
+    }
+    Ok(())
 }
 
 fn repo_root() -> Result<PathBuf, String> {
@@ -514,6 +621,12 @@ mod tests {
 
         let dest = dir.path().join("out");
         assert!(import_ferdium_from(&upstream, &dest, &["bad".into()]).is_err());
+    }
+
+    #[test]
+    fn installer_size_budget_is_enforced() {
+        assert!(check_installer_size(INSTALLER_BUDGET_BYTES).is_ok());
+        assert!(check_installer_size(INSTALLER_BUDGET_BYTES + 1).is_err());
     }
 
     #[test]
