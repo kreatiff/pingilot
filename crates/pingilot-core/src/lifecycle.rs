@@ -59,6 +59,8 @@ pub enum Event {
     UnloadDue,
     /// `ProcessFailed` with a render-process exit.
     ProcessFailed,
+    /// `ProcessFailed` with `BrowserProcessExited`: all webviews are dead.
+    BrowserProcessExited,
     /// Auto-reload after a crash, or the user pressed Reload.
     Reload,
     Disable,
@@ -140,12 +142,15 @@ pub fn transition(state: Lifecycle, event: Event) -> Result<Outcome, InvalidTran
         (L::Background | L::Suspended, E::UnloadDue) => (L::Unloaded, vec![F::Close]),
 
         (L::Loading | L::Active | L::Background | L::Suspended, E::ProcessFailed) => {
-            (L::Crashed, vec![])
+            (L::Crashed, vec![F::SetVisible(false)])
         }
         (L::Crashed, E::Reload) => (L::Loading, vec![F::Reload]),
-        (L::Crashed, E::Activate) => (L::Crashed, vec![F::SetVisible(true)]),
+        (L::Crashed, E::Activate) => (L::Crashed, vec![F::SetVisible(false)]),
         (L::Crashed, E::Deactivate) => (L::Crashed, vec![F::SetVisible(false)]),
         (L::Loading | L::Active | L::Background, E::Reload) => (state, vec![F::Reload]),
+
+        (s, E::BrowserProcessExited) if s.has_webview() => (L::Unloaded, vec![F::Close]),
+        (L::Unloaded | L::Disabled, E::BrowserProcessExited) => (state, vec![]),
 
         (L::Disabled, E::Disable) => (L::Disabled, vec![]),
         (s, E::Disable) if s.has_webview() => (L::Disabled, vec![F::Close]),
@@ -236,5 +241,61 @@ mod tests {
         assert!(transition(L::Unloaded, E::SuspendDue).is_err());
         assert!(transition(L::Active, E::UnloadDue).is_err());
         assert!(transition(L::Disabled, E::Activate).is_err());
+    }
+
+    #[test]
+    fn process_failed_hides_webview_from_every_loaded_state() {
+        for state in [L::Loading, L::Active, L::Background, L::Suspended] {
+            let Ok((next, fx)) = transition(state, E::ProcessFailed) else {
+                panic!("ProcessFailed should succeed from {state:?}");
+            };
+            assert_eq!(next, L::Crashed);
+            assert_eq!(fx, vec![F::SetVisible(false)]);
+        }
+    }
+
+    #[test]
+    fn crashed_activate_and_deactivate_keep_webview_hidden() {
+        assert_eq!(
+            transition(L::Crashed, E::Activate),
+            Ok((L::Crashed, vec![F::SetVisible(false)]))
+        );
+        assert_eq!(
+            transition(L::Crashed, E::Deactivate),
+            Ok((L::Crashed, vec![F::SetVisible(false)]))
+        );
+    }
+
+    #[test]
+    fn browser_process_exited_closes_loaded_and_is_noop_otherwise() {
+        for loaded in [
+            L::Loading,
+            L::Active,
+            L::Background,
+            L::Suspended,
+            L::Crashed,
+        ] {
+            assert_eq!(
+                transition(loaded, E::BrowserProcessExited),
+                Ok((L::Unloaded, vec![F::Close]))
+            );
+        }
+        assert_eq!(
+            transition(L::Unloaded, E::BrowserProcessExited),
+            Ok((L::Unloaded, vec![]))
+        );
+        assert_eq!(
+            transition(L::Disabled, E::BrowserProcessExited),
+            Ok((L::Disabled, vec![]))
+        );
+        // Recreated environment reloads via Activate / Preload.
+        assert_eq!(
+            transition(L::Unloaded, E::Activate),
+            Ok((L::Loading, vec![F::CreateWebview { visible: true }]))
+        );
+        assert_eq!(
+            transition(L::Unloaded, E::Preload),
+            Ok((L::Loading, vec![F::CreateWebview { visible: false }]))
+        );
     }
 }

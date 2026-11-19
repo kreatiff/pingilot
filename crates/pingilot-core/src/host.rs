@@ -9,6 +9,28 @@ use std::rc::Rc;
 use crate::ServiceId;
 use crate::config::{Decision, LinkHandling, PermissionKind};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProcessFailedKind {
+    RenderProcessExited,
+    RenderProcessUnresponsive,
+    BrowserProcessExited,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalHostEvent {
+    PowerResume,
+    BrowserProcessExited,
+}
+
+pub type GlobalEventSink = Rc<dyn Fn(GlobalHostEvent)>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProcessMemorySnapshot {
+    pub total_bytes: u64,
+    pub per_service_bytes: BTreeMap<ServiceId, u64>,
+}
+
 /// Pushed from the host back to whoever created a webview: things WebView2
 /// itself decides (a navigation finished, a renderer died, a notification
 /// or permission arrived), not something the manager asked for. Delivered on
@@ -16,7 +38,19 @@ use crate::config::{Decision, LinkHandling, PermissionKind};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostEvent {
     NavigationCompleted,
-    ProcessFailed,
+    SuspendCompleted {
+        succeeded: bool,
+    },
+    ProcessFailed {
+        kind: ProcessFailedKind,
+    },
+    FullScreenChanged {
+        fullscreen: bool,
+    },
+    ScriptResult {
+        token: u64,
+        result: Result<String, String>,
+    },
     WebMessageReceived {
         message: String,
     },
@@ -153,6 +187,19 @@ pub trait WebviewHost {
     ) -> Result<(), HostError> {
         Ok(())
     }
+    fn eval_script(&mut self, _id: ServiceId, _js: &str) -> Result<u64, HostError> {
+        Err(HostError::Platform("eval_script not supported".into()))
+    }
+    fn memory_snapshot(&self) -> Result<ProcessMemorySnapshot, HostError> {
+        Ok(ProcessMemorySnapshot::default())
+    }
+    fn is_on_battery(&self) -> bool {
+        false
+    }
+    fn recreate_environment(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn set_global_event_sink(&mut self, _on_event: GlobalEventSink) {}
 }
 
 #[cfg(any(test, feature = "fake-host"))]
@@ -181,6 +228,8 @@ mod fake {
         ReportNotificationShown(ServiceId, u64),
         ReportNotificationClicked(ServiceId, u64),
         ReportNotificationClosed(ServiceId, u64),
+        EvalScript(ServiceId, String, u64),
+        RecreateEnvironment,
     }
 
     /// Records every call. `suspend_succeeds` controls what `try_suspend` returns.
@@ -188,7 +237,12 @@ mod fake {
         pub calls: Vec<HostCall>,
         pub live: BTreeSet<ServiceId>,
         pub suspend_succeeds: bool,
+        pub on_battery: bool,
+        pub memory_snapshot: ProcessMemorySnapshot,
+        pub recreate_succeeds: bool,
+        next_script_token: u64,
         sinks: BTreeMap<ServiceId, HostEventSink>,
+        global_sink: Option<GlobalEventSink>,
     }
 
     impl std::fmt::Debug for FakeHost {
@@ -197,6 +251,10 @@ mod fake {
                 .field("calls", &self.calls)
                 .field("live", &self.live)
                 .field("suspend_succeeds", &self.suspend_succeeds)
+                .field("on_battery", &self.on_battery)
+                .field("memory_snapshot", &self.memory_snapshot)
+                .field("recreate_succeeds", &self.recreate_succeeds)
+                .field("next_script_token", &self.next_script_token)
                 .finish()
         }
     }
@@ -207,7 +265,12 @@ mod fake {
                 calls: Vec::new(),
                 live: BTreeSet::new(),
                 suspend_succeeds: true,
+                on_battery: false,
+                memory_snapshot: ProcessMemorySnapshot::default(),
+                recreate_succeeds: true,
+                next_script_token: 1,
                 sinks: BTreeMap::new(),
+                global_sink: None,
             }
         }
     }
@@ -227,6 +290,14 @@ mod fake {
         pub fn fire(&self, id: ServiceId, event: HostEvent) {
             if let Some(sink) = self.sinks.get(&id) {
                 sink(id, event);
+            }
+        }
+
+        /// Test helper: simulate a host-wide event such as `PowerResume` or
+        /// `BrowserProcessExited`.
+        pub fn fire_global(&self, event: GlobalHostEvent) {
+            if let Some(sink) = &self.global_sink {
+                sink(event);
             }
         }
     }
@@ -346,6 +417,32 @@ mod fake {
                 .push(HostCall::ReportNotificationClosed(id, notification_id));
             Ok(())
         }
+        fn eval_script(&mut self, id: ServiceId, js: &str) -> Result<u64, HostError> {
+            self.require(id)?;
+            let token = self.next_script_token;
+            self.next_script_token = self.next_script_token.saturating_add(1);
+            self.calls
+                .push(HostCall::EvalScript(id, js.to_owned(), token));
+            Ok(token)
+        }
+        fn memory_snapshot(&self) -> Result<ProcessMemorySnapshot, HostError> {
+            Ok(self.memory_snapshot.clone())
+        }
+        fn is_on_battery(&self) -> bool {
+            self.on_battery
+        }
+        fn recreate_environment(&mut self) -> Result<(), HostError> {
+            self.calls.push(HostCall::RecreateEnvironment);
+            if !self.recreate_succeeds {
+                return Err(HostError::Platform("recreate_environment failed".into()));
+            }
+            self.live.clear();
+            self.sinks.clear();
+            Ok(())
+        }
+        fn set_global_event_sink(&mut self, on_event: GlobalEventSink) {
+            self.global_sink = Some(on_event);
+        }
     }
 }
 
@@ -391,5 +488,105 @@ mod tests {
         host.close(id).unwrap();
         assert_eq!(host.resume(id), Err(HostError::NotFound));
         assert_eq!(host.calls.len(), 3);
+    }
+
+    fn dummy_spec(id: ServiceId) -> WebviewSpec {
+        WebviewSpec {
+            url: "https://example.com".into(),
+            profile_name: format!("svc-{id}"),
+            user_agent: None,
+            init_scripts: vec![],
+            zoom: 1.0,
+            visible: true,
+            bounds: Rect::default(),
+            notifications_enabled: true,
+            permissions: BTreeMap::new(),
+            links: LinkHandling::Default,
+            internal_hosts: vec![],
+            auth_popup_hosts: vec![],
+        }
+    }
+
+    #[test]
+    fn fake_host_eval_script_assigns_tokens_and_requires_live() {
+        let mut host = FakeHost::default();
+        let id = ServiceId::from_bytes([1; 16]);
+        assert_eq!(host.eval_script(id, "1+1"), Err(HostError::NotFound));
+
+        let spec = dummy_spec(id);
+        if let Err(err) = host.create(id, &spec, Rc::new(|_, _| {})) {
+            panic!("create failed: {err}");
+        }
+
+        let t1 = match host.eval_script(id, "a()") {
+            Ok(token) => token,
+            Err(err) => panic!("first eval_script failed: {err}"),
+        };
+        let t2 = match host.eval_script(id, "b()") {
+            Ok(token) => token,
+            Err(err) => panic!("second eval_script failed: {err}"),
+        };
+        assert_eq!(t1, 1);
+        assert_eq!(t2, 2);
+        assert!(
+            host.calls
+                .contains(&HostCall::EvalScript(id, "a()".into(), 1))
+        );
+        assert!(
+            host.calls
+                .contains(&HostCall::EvalScript(id, "b()".into(), 2))
+        );
+    }
+
+    #[test]
+    fn fake_host_global_sink_and_environment_recreation() {
+        let mut host = FakeHost::default();
+        let id = ServiceId::from_bytes([2; 16]);
+        let spec = dummy_spec(id);
+        if let Err(err) = host.create(id, &spec, Rc::new(|_, _| {})) {
+            panic!("create failed: {err}");
+        }
+
+        let globals = Rc::new(RefCell::new(Vec::new()));
+        let globals_clone = globals.clone();
+        host.set_global_event_sink(Rc::new(move |ev| globals_clone.borrow_mut().push(ev)));
+        host.fire_global(GlobalHostEvent::PowerResume);
+        host.fire_global(GlobalHostEvent::BrowserProcessExited);
+        assert_eq!(
+            *globals.borrow(),
+            vec![
+                GlobalHostEvent::PowerResume,
+                GlobalHostEvent::BrowserProcessExited
+            ]
+        );
+
+        host.on_battery = true;
+        assert!(host.is_on_battery());
+
+        let mut per_service = BTreeMap::new();
+        per_service.insert(id, 42_000);
+        host.memory_snapshot = ProcessMemorySnapshot {
+            total_bytes: 100_000,
+            per_service_bytes: per_service.clone(),
+        };
+        assert_eq!(
+            host.memory_snapshot(),
+            Ok(ProcessMemorySnapshot {
+                total_bytes: 100_000,
+                per_service_bytes: per_service,
+            })
+        );
+
+        if let Err(err) = host.recreate_environment() {
+            panic!("recreate_environment failed: {err}");
+        }
+        assert!(host.live.is_empty());
+        assert!(host.calls.contains(&HostCall::RecreateEnvironment));
+
+        host.recreate_succeeds = false;
+        assert!(matches!(
+            host.recreate_environment(),
+            Err(HostError::Platform(_))
+        ));
     }
 }

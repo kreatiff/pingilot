@@ -28,7 +28,9 @@ use std::rc::Rc;
 
 use pingilot_core::ServiceId;
 use pingilot_core::config::{Decision, LinkHandling, PermissionKind};
-use pingilot_core::host::{HostError, HostEvent, HostEventSink, Rect, WebviewHost, WebviewSpec};
+use pingilot_core::host::{
+    HostError, HostEvent, HostEventSink, ProcessFailedKind, Rect, WebviewHost, WebviewSpec,
+};
 use pingilot_core::navigation::{
     NewWindowAction, PermissionResolution, TopLevelNavAction, classify_new_window,
     classify_top_level_navigation, resolve_permission as eval_permission,
@@ -654,7 +656,12 @@ fn setup_new_controller(
 
         let fail_sink = on_event.clone();
         let fail_handler = ProcessFailedEventHandler::create(Box::new(move |_, _| {
-            fail_sink(id, HostEvent::ProcessFailed);
+            fail_sink(
+                id,
+                HostEvent::ProcessFailed {
+                    kind: ProcessFailedKind::RenderProcessExited,
+                },
+            );
             Ok(())
         }));
         webview.add_ProcessFailed(&fail_handler, &mut token)?;

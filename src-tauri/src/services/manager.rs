@@ -196,12 +196,15 @@ impl<H: WebviewHost> ServiceManager<H> {
                 self.drive(state, id, ev, no_sink());
                 Vec::new()
             }
-            HostEvent::ProcessFailed => {
+            HostEvent::ProcessFailed { .. } => {
                 self.bridge.reset(id);
                 state.remove_prompts_for_service(id);
                 self.drive(state, id, lifecycle::Event::ProcessFailed, no_sink());
                 Vec::new()
             }
+            HostEvent::SuspendCompleted { .. }
+            | HostEvent::FullScreenChanged { .. }
+            | HostEvent::ScriptResult { .. } => Vec::new(),
             HostEvent::WebMessageReceived { message } => {
                 let effects = self.bridge.handle_raw(state, id, &message);
                 for fx in &effects {
@@ -675,7 +678,7 @@ pub mod runtime {
             let is_state_event = matches!(
                 event,
                 HostEvent::NavigationCompleted
-                    | HostEvent::ProcessFailed
+                    | HostEvent::ProcessFailed { .. }
                     | HostEvent::AudibleChanged { .. }
             );
             let focused = app_handle
@@ -1011,7 +1014,13 @@ mod tests {
         let mut manager = fake_manager();
 
         manager.activate(&state, a.id, no_sink());
-        manager.handle_host_event(&state, a.id, HostEvent::ProcessFailed);
+        manager.handle_host_event(
+            &state,
+            a.id,
+            HostEvent::ProcessFailed {
+                kind: pingilot_core::host::ProcessFailedKind::RenderProcessExited,
+            },
+        );
 
         assert_eq!(state.lifecycle(a.id), Lifecycle::Crashed);
     }
