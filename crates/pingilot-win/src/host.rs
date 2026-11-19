@@ -29,7 +29,8 @@ use std::rc::Rc;
 use pingilot_core::ServiceId;
 use pingilot_core::config::{Decision, LinkHandling, PermissionKind};
 use pingilot_core::host::{
-    HostError, HostEvent, HostEventSink, ProcessFailedKind, Rect, WebviewHost, WebviewSpec,
+    GlobalEventSink, GlobalHostEvent, HostError, HostEvent, HostEventSink, ProcessFailedKind,
+    ProcessMemorySnapshot, Rect, WebviewHost, WebviewSpec,
 };
 use pingilot_core::navigation::{
     NewWindowAction, PermissionResolution, TopLevelNavAction, classify_new_window,
@@ -47,37 +48,53 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
     COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2, ICoreWebView2_8, ICoreWebView2_13,
-    ICoreWebView2_24, ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2Environment10,
+    ICoreWebView2_24, ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2Environment7,
+    ICoreWebView2Environment10, ICoreWebView2Environment13,
     ICoreWebView2NavigationStartingEventArgs, ICoreWebView2NewWindowRequestedEventArgs,
     ICoreWebView2Notification, ICoreWebView2NotificationReceivedEventArgs,
     ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs3,
+    ICoreWebView2ProcessExtendedInfoCollection, ICoreWebView2ProcessFailedEventArgs,
     ICoreWebView2Profile4, ICoreWebView2Settings2, ICoreWebView2WebMessageReceivedEventArgs,
     ICoreWebView2WebResourceRequestedEventArgs,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CreateCoreWebView2ControllerCompletedHandler, DocumentTitleChangedEventHandler,
-    ExecuteScriptCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, NotificationCloseRequestedEventHandler,
-    NotificationReceivedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    SetPermissionStateCompletedHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
+    ContainsFullScreenElementChangedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    ExecuteScriptCompletedHandler, GetProcessExtendedInfosCompletedHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    NotificationCloseRequestedEventHandler, NotificationReceivedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, SetPermissionStateCompletedHandler,
+    TrySuspendCompletedHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    WindowCloseRequestedEventHandler, take_pwstr,
 };
-use windows::Win32::Foundation::{ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::ProcessStatus::{
+    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
     RegCreateKeyExW, RegSetValueExW,
 };
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GetClientRect, HWND_TOP, IsWindow, MoveWindow, RegisterClassExW, SW_HIDE, SW_SHOWNA,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow, WM_DESTROY, WM_SIZE,
-    WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow, WM_DESTROY,
+    WM_POWERBROADCAST, WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR};
 
@@ -86,6 +103,19 @@ const POPUP_WINDOW_CLASS: windows::core::PCWSTR = windows::core::w!("PingilotPop
 
 thread_local! {
     static POPUPS: RefCell<HashMap<isize, ICoreWebView2Controller>> = RefCell::new(HashMap::new());
+    /// Host-wide event sink (`PowerResume`, `BrowserProcessExited`). Thread-local
+    /// because the `WM_POWERBROADCAST` subclass procedure has no other way to
+    /// reach it; every WebView2 call is on the one UI thread anyway.
+    static GLOBAL_SINK: RefCell<Option<GlobalEventSink>> = const { RefCell::new(None) };
+}
+
+fn emit_global(event: GlobalHostEvent) {
+    // Clone out of the cell first so a sink that re-enters the host cannot
+    // hit a `RefCell` double borrow.
+    let sink = GLOBAL_SINK.with(|s| s.borrow().clone());
+    if let Some(sink) = sink {
+        sink(event);
+    }
 }
 
 fn platform_err(err: windows::core::Error) -> HostError {
@@ -112,6 +142,7 @@ struct ServiceEntry {
     perm_state: Rc<RefCell<LivePermissionState>>,
     pending_permissions: Rc<RefCell<HashMap<u64, PendingPermission>>>,
     notifications: Rc<RefCell<HashMap<u64, ICoreWebView2Notification>>>,
+    sink: HostEventSink,
 }
 
 /// Real `WebviewHost`: owns the shared environment and one child window per
@@ -121,11 +152,15 @@ struct ServiceEntry {
 /// call itself — everything still runs on one thread, so `Rc`/`RefCell` is
 /// enough; no `Send`/`Sync` is needed for state that's purely internal.
 pub struct Host {
-    environment: ICoreWebView2Environment10,
+    /// Replaced by `recreate_environment` after the browser process exits.
+    environment: Rc<RefCell<ICoreWebView2Environment10>>,
     main_hwnd: HWND,
     scale_factor: Rc<RefCell<f64>>,
     next_id: Rc<Cell<u64>>,
     services: Rc<RefCell<HashMap<ServiceId, ServiceEntry>>>,
+    /// Last result of `GetProcessExtendedInfos`; refreshed (asynchronously) on
+    /// every `memory_snapshot` call, so it is at most one scheduler tick stale.
+    memory_cache: Rc<RefCell<ProcessMemorySnapshot>>,
 }
 
 impl Host {
@@ -144,12 +179,15 @@ impl Host {
             scale_factor,
             "WebviewHost: attached to shared WebView2 environment"
         );
+        let main = HWND(main_hwnd as *mut _);
+        install_power_subclass(main);
         Ok(Self {
-            environment,
-            main_hwnd: HWND(main_hwnd as *mut _),
+            environment: Rc::new(RefCell::new(environment)),
+            main_hwnd: main,
             scale_factor: Rc::new(RefCell::new(scale_factor)),
             next_id: Rc::new(Cell::new(0)),
             services: Rc::new(RefCell::new(HashMap::new())),
+            memory_cache: Rc::new(RefCell::new(ProcessMemorySnapshot::default())),
         })
     }
 
@@ -200,6 +238,7 @@ impl WebviewHost for Host {
                 perm_state: perm_state.clone(),
                 pending_permissions: pending_permissions.clone(),
                 notifications: notifications.clone(),
+                sink: on_event.clone(),
             },
         );
 
@@ -215,7 +254,7 @@ impl WebviewHost for Host {
             links: spec.links,
             internal_hosts: spec.internal_hosts.clone(),
             auth_popup_hosts: spec.auth_popup_hosts.clone(),
-            environment: self.environment.clone(),
+            environment: self.environment.borrow().clone(),
             next_id: self.next_id.clone(),
             perm_state,
             pending_permissions,
@@ -228,7 +267,8 @@ impl WebviewHost for Host {
             // objects WebView2 calls back into on this same UI thread once the
             // controller is ready (fire-and-forget, see module docs).
             unsafe {
-                let options = self.environment.CreateCoreWebView2ControllerOptions()?;
+                let environment = self.environment.borrow().clone();
+                let options = environment.CreateCoreWebView2ControllerOptions()?;
                 options.SetProfileName(&HSTRING::from(spec.profile_name.as_str()))?;
 
                 let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
@@ -266,8 +306,7 @@ impl WebviewHost for Host {
                         Ok(())
                     },
                 ));
-                self.environment
-                    .CreateCoreWebView2ControllerWithOptions(hwnd, &options, &handler)
+                environment.CreateCoreWebView2ControllerWithOptions(hwnd, &options, &handler)
             }
         })();
         if let Err(err) = create_result {
@@ -321,20 +360,27 @@ impl WebviewHost for Host {
         let services = self.services.borrow();
         let entry = services.get(&id).ok_or(HostError::NotFound)?;
         let controller = entry.controller.as_ref().ok_or(HostError::NotFound)?;
-        // SAFETY: see above; `TrySuspend` is async but fire-and-forget is
-        // fine here — M1/M4's `ServiceManager` reacts to the result through
-        // its own event, not this call's return value (the trait's `bool`
-        // return is for `FakeHost`'s synchronous tests).
+        let sink = entry.sink.clone();
+        // SAFETY: see above; `TrySuspend` is async. The real outcome reaches
+        // `ServiceManager` as `HostEvent::SuspendCompleted`; this call's own
+        // `Ok(true)` only means "requested" (the trait's `bool` return is for
+        // `FakeHost`'s synchronous tests).
         unsafe {
             let webview = controller.CoreWebView2().map_err(platform_err)?;
             let suspendable: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3 =
                 webview.cast().map_err(platform_err)?;
-            let handler = TrySuspendCompletedHandler::create(Box::new(|result, succeeded| {
-                if let Err(err) = result {
-                    warn!(?err, "WebviewHost: TrySuspend failed");
-                } else {
-                    tracing::debug!(succeeded, "WebviewHost: TrySuspend completed");
-                }
+            let handler = TrySuspendCompletedHandler::create(Box::new(move |result, succeeded| {
+                let ok = match result {
+                    Err(err) => {
+                        warn!(?err, "WebviewHost: TrySuspend failed");
+                        false
+                    }
+                    Ok(()) => {
+                        tracing::debug!(succeeded, "WebviewHost: TrySuspend completed");
+                        succeeded
+                    }
+                };
+                sink(id, HostEvent::SuspendCompleted { succeeded: ok });
                 Ok(())
             }));
             suspendable.TrySuspend(&handler).map_err(platform_err)?;
@@ -384,6 +430,73 @@ impl WebviewHost for Host {
                 .ExecuteScript(&HSTRING::from(js), &handler)
                 .map_err(platform_err)
         }
+    }
+
+    fn eval_script(&mut self, id: ServiceId, js: &str) -> Result<u64, HostError> {
+        let services = self.services.borrow();
+        let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let controller = entry.controller.as_ref().ok_or(HostError::NotFound)?;
+        let sink = entry.sink.clone();
+        let token = self.next_id.get();
+        self.next_id.set(token.wrapping_add(1));
+        // SAFETY: see above; the handler runs later on this same UI thread.
+        unsafe {
+            let webview = controller.CoreWebView2().map_err(platform_err)?;
+            let handler = ExecuteScriptCompletedHandler::create(Box::new(move |result, json| {
+                let result = result.map(|()| json).map_err(|e| e.message());
+                sink(id, HostEvent::ScriptResult { token, result });
+                Ok(())
+            }));
+            webview
+                .ExecuteScript(&HSTRING::from(js), &handler)
+                .map_err(platform_err)?;
+        }
+        Ok(token)
+    }
+
+    fn memory_snapshot(&self) -> Result<ProcessMemorySnapshot, HostError> {
+        self.refresh_memory_cache();
+        Ok(self.memory_cache.borrow().clone())
+    }
+
+    fn is_on_battery(&self) -> bool {
+        system_is_on_battery()
+    }
+
+    fn recreate_environment(&mut self) -> Result<(), HostError> {
+        let udf = user_data_folder(&self.environment.borrow()).map_err(platform_err)?;
+        let slot = self.environment.clone();
+        // SAFETY: the handler runs on this UI thread; `udf` is a live
+        // `HSTRING` for the duration of the call.
+        unsafe {
+            let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+                move |result, env| {
+                    if let Err(err) = result {
+                        warn!(?err, "WebviewHost: environment recreation failed");
+                        return Ok(());
+                    }
+                    match env.and_then(|e| e.cast::<ICoreWebView2Environment10>().ok()) {
+                        Some(env10) => {
+                            *slot.borrow_mut() = env10;
+                            tracing::debug!("WebviewHost: environment recreated");
+                        }
+                        None => warn!("WebviewHost: recreated environment lacks Environment10"),
+                    }
+                    Ok(())
+                },
+            ));
+            webview2_com::Microsoft::Web::WebView2::Win32::CreateCoreWebView2EnvironmentWithOptions(
+                PCWSTR::null(),
+                PCWSTR(udf.as_ptr()),
+                None,
+                &handler,
+            )
+            .map_err(platform_err)
+        }
+    }
+
+    fn set_global_event_sink(&mut self, on_event: GlobalEventSink) {
+        GLOBAL_SINK.with(|s| *s.borrow_mut() = Some(on_event));
     }
 
     fn close(&mut self, id: ServiceId) -> Result<(), HostError> {
@@ -655,16 +768,35 @@ fn setup_new_controller(
         webview.add_NavigationCompleted(&nav_handler, &mut token)?;
 
         let fail_sink = on_event.clone();
-        let fail_handler = ProcessFailedEventHandler::create(Box::new(move |_, _| {
-            fail_sink(
-                id,
-                HostEvent::ProcessFailed {
-                    kind: ProcessFailedKind::RenderProcessExited,
-                },
-            );
+        let fail_handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let kind = args.map_or(ProcessFailedKind::Other, |a| failed_kind(&a));
+            if kind == ProcessFailedKind::BrowserProcessExited {
+                // Fires once per controller; the manager coalesces these.
+                emit_global(GlobalHostEvent::BrowserProcessExited);
+            } else {
+                fail_sink(id, HostEvent::ProcessFailed { kind });
+            }
             Ok(())
         }));
         webview.add_ProcessFailed(&fail_handler, &mut token)?;
+
+        let fs_sink = on_event.clone();
+        let fs_handler =
+            ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(wv) = sender {
+                    let mut flag = BOOL(0);
+                    if wv.ContainsFullScreenElement(&mut flag).is_ok() {
+                        fs_sink(
+                            id,
+                            HostEvent::FullScreenChanged {
+                                fullscreen: flag.as_bool(),
+                            },
+                        );
+                    }
+                }
+                Ok(())
+            }));
+        webview.add_ContainsFullScreenElementChanged(&fs_handler, &mut token)?;
 
         let msg_handler = make_msg_handler(id, on_event.clone());
         webview.add_WebMessageReceived(&msg_handler, &mut token)?;
@@ -1595,6 +1727,199 @@ fn sync_profile_notification_permission(webview: &ICoreWebView2, service_url: &s
         }
     }
 }
+
+// ---- M4: process failure kind, power state, memory, power-resume ----------
+
+fn failed_kind(args: &ICoreWebView2ProcessFailedEventArgs) -> ProcessFailedKind {
+    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(-1);
+    // SAFETY: `args` is the live event-args object handed to this callback.
+    if unsafe { args.ProcessFailedKind(&mut kind) }.is_err() {
+        return ProcessFailedKind::Other;
+    }
+    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+        ProcessFailedKind::BrowserProcessExited
+    } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+        ProcessFailedKind::RenderProcessExited
+    } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
+        ProcessFailedKind::RenderProcessUnresponsive
+    } else {
+        // GPU, utility, frame-render and helper-process failures: WebView2
+        // recovers these itself and they leave the page usable.
+        ProcessFailedKind::Other
+    }
+}
+
+/// `true` only when the machine is definitely running on battery
+/// (`ACLineStatus == 0`); unknown (255) counts as plugged in.
+fn system_is_on_battery() -> bool {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: `status` is a valid, writable `SYSTEM_POWER_STATUS`.
+    unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.ACLineStatus == 0
+}
+
+fn user_data_folder(environment: &ICoreWebView2Environment10) -> windows::core::Result<HSTRING> {
+    let env7: ICoreWebView2Environment7 = environment.cast()?;
+    let mut raw = windows::core::PWSTR::null();
+    // SAFETY: `env7` is live; `take_pwstr` frees the CoTaskMem string WebView2 returns.
+    let folder = unsafe {
+        env7.UserDataFolder(&mut raw)?;
+        take_pwstr(raw)
+    };
+    Ok(HSTRING::from(folder))
+}
+
+/// Private bytes of `pid`, or `None` if it cannot be opened (already gone,
+/// or access denied).
+fn private_bytes(pid: u32) -> Option<u64> {
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+        cb: u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>()).ok()?,
+        ..Default::default()
+    };
+    // SAFETY: plain Win32 calls; the handle is closed before returning and the
+    // counters struct is correctly sized and writable.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let ok = GetProcessMemoryInfo(
+            process,
+            std::ptr::from_mut(&mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            counters.cb,
+        )
+        .is_ok();
+        let _ = CloseHandle(process);
+        ok.then_some(counters.PrivateUsage as u64)
+    }
+}
+
+impl Host {
+    /// Kicks off `GetProcessExtendedInfos`; when it completes, sums private
+    /// bytes per process, attributes each process to the services whose
+    /// origin matches one of its frames (split evenly when several match),
+    /// and stores the result in `memory_cache`. Attribution is approximate:
+    /// renderers can be shared between services (SPEC).
+    fn refresh_memory_cache(&self) {
+        let origins: Vec<(ServiceId, url::Origin)> = self
+            .services
+            .borrow()
+            .iter()
+            .filter_map(|(id, e)| url::Url::parse(&e.url).ok().map(|u| (*id, u.origin())))
+            .collect();
+        let cache = self.memory_cache.clone();
+        let env = self.environment.borrow().clone();
+        let Ok(env13) = env.cast::<ICoreWebView2Environment13>() else {
+            return;
+        };
+        // SAFETY: the handler runs on this UI thread; every COM object it
+        // touches is handed to it by WebView2 for the duration of the call.
+        let started = unsafe {
+            let handler =
+                GetProcessExtendedInfosCompletedHandler::create(Box::new(move |result, infos| {
+                    if result.is_ok()
+                        && let Some(infos) = infos
+                    {
+                        *cache.borrow_mut() = summarize_processes(&infos, &origins);
+                    }
+                    Ok(())
+                }));
+            env13.GetProcessExtendedInfos(&handler)
+        };
+        if let Err(err) = started {
+            warn!(?err, "WebviewHost: GetProcessExtendedInfos failed");
+        }
+    }
+}
+
+fn summarize_processes(
+    infos: &ICoreWebView2ProcessExtendedInfoCollection,
+    origins: &[(ServiceId, url::Origin)],
+) -> ProcessMemorySnapshot {
+    let mut snapshot = ProcessMemorySnapshot::default();
+    // SAFETY: `infos` and everything derived from it are live COM objects on
+    // the UI thread; each `take_pwstr` frees the string it is given.
+    unsafe {
+        let mut count = 0u32;
+        if infos.Count(&mut count).is_err() {
+            return snapshot;
+        }
+        for i in 0..count {
+            let Ok(info) = infos.GetValueAtIndex(i) else {
+                continue;
+            };
+            let Ok(process) = info.ProcessInfo() else {
+                continue;
+            };
+            let mut pid = 0i32;
+            if process.ProcessId(&mut pid).is_err() {
+                continue;
+            }
+            let Some(bytes) = u32::try_from(pid).ok().and_then(private_bytes) else {
+                continue;
+            };
+            snapshot.total_bytes = snapshot.total_bytes.saturating_add(bytes);
+
+            let mut matched: Vec<ServiceId> = Vec::new();
+            if let Ok(frames) = info.AssociatedFrameInfos()
+                && let Ok(iter) = frames.GetIterator()
+            {
+                let mut has = BOOL(0);
+                while iter.HasCurrent(&mut has).is_ok() && has.as_bool() {
+                    if let Ok(frame) = iter.GetCurrent() {
+                        let mut raw = windows::core::PWSTR::null();
+                        if frame.Source(&mut raw).is_ok() {
+                            let source = take_pwstr(raw);
+                            if let Ok(u) = url::Url::parse(&source) {
+                                let origin = u.origin();
+                                for (id, o) in origins {
+                                    if *o == origin && !matched.contains(id) {
+                                        matched.push(*id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let mut moved = BOOL(0);
+                    if iter.MoveNext(&mut moved).is_err() || !moved.as_bool() {
+                        break;
+                    }
+                }
+            }
+            if !matched.is_empty() {
+                let share = bytes / matched.len() as u64;
+                for id in matched {
+                    *snapshot.per_service_bytes.entry(id).or_insert(0) += share;
+                }
+            }
+        }
+    }
+    snapshot
+}
+
+const POWER_SUBCLASS_ID: usize = 0x5049_4e47; // "PING"
+
+/// Emits `GlobalHostEvent::PowerResume` when Windows resumes from sleep.
+fn install_power_subclass(hwnd: HWND) {
+    // SAFETY: `hwnd` is the live main window; `power_subclass_proc` stays
+    // valid for the process lifetime and keeps no reference data.
+    let ok = unsafe { SetWindowSubclass(hwnd, Some(power_subclass_proc), POWER_SUBCLASS_ID, 0) };
+    if !ok.as_bool() {
+        warn!("WebviewHost: SetWindowSubclass for power events failed");
+    }
+}
+
+unsafe extern "system" fn power_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_POWERBROADCAST && wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC {
+        emit_global(GlobalHostEvent::PowerResume);
+    }
+    // SAFETY: forwards to the next handler in the subclass chain, as required.
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
 
 #[cfg(test)]
 mod tests {
