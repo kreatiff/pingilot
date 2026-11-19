@@ -22,6 +22,10 @@
     getDiagnostics,
     onBrowserProcessExited,
     onShortcut,
+    showServiceMenu,
+    reorderService,
+    removeService,
+    onServiceMenuEvents,
     type DiagnosticsRow,
     type AppInfo,
     type ServiceSummary,
@@ -64,6 +68,14 @@
   let unlistenBrowser: UnlistenFn | null = null;
   let unlistenM3: UnlistenFn | null = null;
   let unlistenShortcut: UnlistenFn | null = null;
+  let unlistenMenu: UnlistenFn | null = null;
+
+  let removeTarget = $state<ServiceSummary | null>(null);
+  let servicesEl = $state<HTMLElement | null>(null);
+  let dragId = $state<string | null>(null);
+  let dropIndex = $state<number | null>(null);
+  let dragStart: { id: string; y: number; moved: boolean } | null = null;
+  let suppressClick = false;
   let modalOpenSent = false;
 
   const filteredRecipes = $derived(
@@ -86,6 +98,7 @@
       settingsService !== null ||
       permissionPrompts.length > 0 ||
       unresponsiveService !== null ||
+      removeTarget !== null ||
       showDiagnostics;
     if (want !== modalOpenSent) {
       modalOpenSent = want;
@@ -128,6 +141,18 @@
       }
       // 'quick-switcher' is handled once the switcher UI exists (M5-3).
     });
+    unlistenMenu = await onServiceMenuEvents(
+      (id) => void openServiceSettings(id),
+      async (id) => {
+        const target = services.find((s) => s.id === id) ?? null;
+        if (!target) return;
+        showAddForm = false;
+        settingsService = null;
+        showDiagnostics = false;
+        removeTarget = target;
+        await syncModalState();
+      },
+    );
     unlistenBrowser = await onBrowserProcessExited(async () => {
       browserExitedBanner = true;
       await setTopInset(BANNER_HEIGHT);
@@ -151,6 +176,7 @@
     unlisten?.();
     unlistenM3?.();
     unlistenShortcut?.();
+    unlistenMenu?.();
     unlistenBrowser?.();
   });
 
@@ -158,12 +184,94 @@
   // is never dismissed by accident: it needs an explicit Allow or Deny.
   function onWindowKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.defaultPrevented || currentPrompt) return;
-    if (settingsService) void closeServiceSettings();
+    if (removeTarget) void cancelRemove();
+    else if (settingsService) void closeServiceSettings();
     else if (showDiagnostics) void toggleDiagnostics(false);
     else if (showAddForm) {
       if (selectedRecipe !== null) selectedRecipe = null;
       else void toggleAddForm(false);
     }
+  }
+
+  async function cancelRemove() {
+    removeTarget = null;
+    modalError = null;
+    await syncModalState();
+  }
+
+  async function confirmRemove() {
+    const target = removeTarget;
+    if (!target) return;
+    modalError = null;
+    try {
+      await removeService(target.id);
+      removeTarget = null;
+      modalOpenSent = false;
+      await refresh();
+    } catch (err) {
+      modalError = String(err);
+    }
+  }
+
+  // Pointer-based drag to reorder (HTML5 drag and drop is unreliable inside
+  // WebView2 when the host handles file drops). A press that moves less than a
+  // few pixels stays an ordinary click.
+  function onServicePointerDown(event: PointerEvent, id: string) {
+    if (event.button !== 0) return;
+    dragStart = { id, y: event.clientY, moved: false };
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+
+  function onServicePointerMove(event: PointerEvent) {
+    if (!dragStart || !servicesEl) return;
+    if (!dragStart.moved && Math.abs(event.clientY - dragStart.y) < 6) return;
+    dragStart.moved = true;
+    dragId = dragStart.id;
+    const items = Array.from(servicesEl.querySelectorAll<HTMLElement>('.service'));
+    let best = 0;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    items.forEach((el, i) => {
+      const r = el.getBoundingClientRect();
+      const distance = Math.abs(event.clientY - (r.top + r.height / 2));
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = i;
+      }
+    });
+    dropIndex = best;
+  }
+
+  async function onServicePointerUp() {
+    const start = dragStart;
+    dragStart = null;
+    if (!start?.moved) return;
+    suppressClick = true;
+    const target = dropIndex;
+    dragId = null;
+    dropIndex = null;
+    const from = services.findIndex((s) => s.id === start.id);
+    if (target !== null && target !== from) {
+      try {
+        await reorderService(start.id, target);
+      } catch (err) {
+        console.error(err);
+      }
+      await refresh();
+    }
+  }
+
+  function onServiceClick(service: ServiceSummary) {
+    if (suppressClick) {
+      suppressClick = false;
+      return;
+    }
+    if (!service.enabled) return; // enable it from the right-click menu
+    void onActivate(service.id);
+  }
+
+  function onServiceContextMenu(event: MouseEvent, id: string) {
+    event.preventDefault();
+    void showServiceMenu(id);
   }
 
   function focusOnMount(node: HTMLElement) {
@@ -181,6 +289,7 @@
   // SPEC "UI shell": dimmed when Unloaded, a small moon when Suspended, a
   // warning mark when Crashed, greyed when Disabled.
   function stateBadge(service: ServiceSummary): string {
+    if (!service.enabled) return '⏻';
     switch (service.state) {
       case 'suspended':
         return '🌙';
@@ -381,17 +490,25 @@
         <path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2z" />
       </svg>
     </div>
-    <div class="services">
-      {#each services as service (service.id)}
+    <div class="services" bind:this={servicesEl}>
+      {#each services as service, i (service.id)}
         <button
           type="button"
           class="service"
           class:active={service.active}
           class:dimmed={service.state === 'unloaded' || service.state === 'disabled'}
-          title={service.name}
+          class:disabled={!service.enabled}
+          class:dragging={dragId === service.id}
+          class:drop-target={dragId !== null && dragId !== service.id && dropIndex === i}
+          title={service.enabled ? service.name : `${service.name} (disabled)`}
           aria-label={service.name}
           aria-current={service.active ? 'true' : undefined}
-          onclick={() => onActivate(service.id)}
+          onclick={() => onServiceClick(service)}
+          oncontextmenu={(e) => onServiceContextMenu(e, service.id)}
+          onpointerdown={(e) => onServicePointerDown(e, service.id)}
+          onpointermove={onServicePointerMove}
+          onpointerup={onServicePointerUp}
+          onpointercancel={onServicePointerUp}
         >
           {#if service.iconSvg}
             <img class="recipe-icon" src={svgDataUrl(service.iconSvg)} alt="" />
@@ -479,7 +596,26 @@
     </div>
   {/if}
 
-  {#if currentPrompt}
+  {#if removeTarget}
+    <div class="add-dialog" role="alertdialog" aria-label="Remove service" data-testid="remove-dialog">
+      <div class="dialog-header">
+        <h2>Remove {removeTarget.name}?</h2>
+      </div>
+      <p class="prompt-text">
+        This takes <strong>{removeTarget.name}</strong> out of Pingilot. Its sign-in data stays on
+        this computer, so adding the same service again may keep you signed in.
+      </p>
+      {#if modalError}
+        <p class="error">{modalError}</p>
+      {/if}
+      <div class="actions">
+        <button type="button" data-testid="remove-cancel" onclick={cancelRemove}>Cancel</button>
+        <button type="button" class="danger" data-testid="remove-confirm" onclick={confirmRemove}>
+          Remove
+        </button>
+      </div>
+    </div>
+  {:else if currentPrompt}
     <div class="add-dialog" role="alertdialog" aria-label="Permission request" data-testid="permission-dialog">
       <div class="dialog-header">
         <h2>Permission request</h2>
@@ -837,6 +973,24 @@
   }
   .service.dimmed:hover {
     opacity: 0.8;
+  }
+  .service.disabled {
+    filter: grayscale(1);
+    cursor: default;
+  }
+  .service.dragging {
+    opacity: 0.45;
+    transform: scale(0.94);
+    cursor: grabbing;
+    z-index: 2;
+  }
+  .service.drop-target {
+    border-color: var(--accent-strong);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+  .service {
+    touch-action: none;
+    user-select: none;
   }
   .recipe-icon {
     width: 24px;
@@ -1262,6 +1416,16 @@
   .add-dialog button:disabled {
     opacity: 0.45;
     cursor: default;
+  }
+  .add-dialog button.danger {
+    background: var(--danger-solid);
+    border-color: var(--danger-solid);
+    color: #fff;
+    font-weight: 600;
+  }
+  .add-dialog button.danger:hover {
+    background: var(--danger);
+    border-color: var(--danger);
   }
   .add-dialog button.ghost {
     border-color: transparent;

@@ -50,6 +50,7 @@ pub struct ServiceSummary {
     pub capturing_media: bool,
     pub unresponsive: bool,
     pub crash_limited: bool,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -190,6 +191,7 @@ fn summarize_service(
         capturing_media: rt.capturing_media,
         unresponsive: rt.unresponsive,
         crash_limited: rt.crash_limited,
+        enabled: svc.enabled,
     }
 }
 
@@ -480,6 +482,55 @@ pub fn get_diagnostics(state: State<'_, AppState>) -> Vec<DiagnosticsRow> {
             }
         })
         .collect()
+}
+
+/// Pops up the native right-click menu for a rail service.
+#[tauri::command]
+pub async fn show_service_menu(app: AppHandle, id: ServiceId) -> Result<(), String> {
+    let on_main = app.clone();
+    app.run_on_main_thread(move || {
+        if let Err(err) = crate::service_menu::show(&on_main, id) {
+            tracing::warn!(?err, "service menu failed");
+        }
+    })
+    .map_err(|err| err.to_string())
+}
+
+/// Drag-and-drop reorder: put `id` at `new_index` within its workspace.
+#[tauri::command]
+pub fn reorder_service(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: ServiceId,
+    new_index: usize,
+) -> Result<(), String> {
+    state
+        .write_config(|config| {
+            let ws = pingilot_core::workspace::workspace_of(config, id)
+                .ok_or(pingilot_core::workspace::WorkspaceError::ServiceNotFound)?;
+            pingilot_core::workspace::reorder_service(config, ws, id, new_index)
+        })
+        .map_err(|err| err.to_string())?;
+    let _ = app.emit("service-updated", id);
+    Ok(())
+}
+
+/// Removes a service (the sidebar has already asked for confirmation).
+#[tauri::command]
+pub async fn remove_service(app: AppHandle, id: ServiceId) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let on_main = app.clone();
+        app.run_on_main_thread(move || {
+            crate::services::manager::runtime::remove_service(&on_main, id);
+        })
+        .map_err(|err| err.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id);
+        Err("service webviews are Windows-only".into())
+    }
 }
 
 /// Why the global hotkey is not registered, or `None` when it is (or is off).

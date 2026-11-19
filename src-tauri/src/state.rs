@@ -220,6 +220,11 @@ impl AppState {
         }
     }
 
+    /// Drop a removed service's runtime entry.
+    pub fn forget_runtime(&self, id: ServiceId) {
+        recover(self.runtime.write()).remove(&id);
+    }
+
     /// Ids of every service that currently has a webview.
     pub fn loaded_service_ids(&self) -> Vec<ServiceId> {
         recover(self.runtime.read())

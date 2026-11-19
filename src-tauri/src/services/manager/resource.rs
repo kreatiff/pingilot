@@ -78,6 +78,17 @@ impl Default for ResourceState {
 }
 
 impl ResourceState {
+    /// Drop everything tracked for a service that was removed.
+    pub(super) fn forget(&mut self, id: ServiceId) {
+        self.watchdog.reset(id);
+        self.crash.reset(id);
+        self.probes.retain(|_, other| *other != id);
+        self.probe_due.retain(|(_, other)| *other != id);
+        self.reload_due.retain(|(_, other)| *other != id);
+        self.last_bg_probe.remove(&id);
+        self.suspend_inflight.remove(&id);
+    }
+
     fn ms(&self, now: Instant) -> u64 {
         u64::try_from(now.saturating_duration_since(self.epoch).as_millis()).unwrap_or(u64::MAX)
     }

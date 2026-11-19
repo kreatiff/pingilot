@@ -152,6 +152,15 @@ pub fn forget_service(config: &mut Config, service: ServiceId) {
     }
 }
 
+/// Delete a service from the config: the service itself and every workspace
+/// reference. Returns false when it did not exist.
+pub fn delete_service(config: &mut Config, service: ServiceId) -> bool {
+    let before = config.services.len();
+    config.services.retain(|s| s.id != service);
+    forget_service(config, service);
+    config.services.len() != before
+}
+
 /// The workspace holding `service`.
 pub fn workspace_of(config: &Config, service: ServiceId) -> Option<Uuid> {
     config
@@ -434,6 +443,16 @@ mod tests {
         assert_eq!(f.config.workspaces[0].last_active_service_id, None);
         assert_eq!(workspace_of(&f.config, f.ids[0]), None);
         assert_eq!(workspace_of(&f.config, f.ids[3]), Some(f.b_ws));
+    }
+
+    #[test]
+    fn delete_service_removes_it_everywhere() {
+        let mut f = fixture();
+        assert!(delete_service(&mut f.config, f.ids[0]));
+        assert_eq!(f.config.services.len(), 3);
+        assert_eq!(workspace_of(&f.config, f.ids[0]), None);
+        assert!(!delete_service(&mut f.config, f.ids[0]));
+        assert_invariant(&f.config);
     }
 
     #[test]

@@ -46,6 +46,7 @@ export interface ServiceSummary {
   unresponsive: boolean;
   /** Auto-reload budget (3 crashes in 10 min) is used up. */
   crashLimited: boolean;
+  enabled: boolean;
 }
 
 export interface DiagnosticsRow {
@@ -281,4 +282,30 @@ export async function getHotkeyStatus(): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/** Pops up the native right-click menu for a rail service. */
+export async function showServiceMenu(id: string): Promise<void> {
+  await invoke('show_service_menu', { id });
+}
+
+/** Put a service at `newIndex` (0-based) within its workspace. */
+export async function reorderService(id: string, newIndex: number): Promise<void> {
+  await invoke('reorder_service', { id, newIndex });
+}
+
+export async function removeService(id: string): Promise<void> {
+  await invoke('remove_service', { id });
+}
+
+/** Events raised by the native service menu. */
+export async function onServiceMenuEvents(
+  onOpenSettings: (id: string) => void,
+  onConfirmRemove: (id: string) => void,
+): Promise<UnlistenFn> {
+  const unlisten = await Promise.all([
+    listen<string>('open-service-settings', (event) => onOpenSettings(event.payload)),
+    listen<string>('confirm-remove-service', (event) => onConfirmRemove(event.payload)),
+  ]);
+  return () => unlisten.forEach((fn) => fn());
 }

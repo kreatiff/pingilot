@@ -34,6 +34,7 @@ use crate::notify::{
 };
 use crate::state::{AppState, PendingPermissionPrompt};
 
+pub mod edit;
 pub mod resource;
 pub mod shortcuts;
 
@@ -880,6 +881,32 @@ pub mod runtime {
             }
             None => {}
         }
+    }
+
+    /// Enable or disable a service from the UI.
+    pub fn set_service_enabled(app_handle: &AppHandle, id: ServiceId, enabled: bool) {
+        let state = app_handle.state::<AppState>();
+        let sink = event_sink(app_handle.clone());
+        let result = with_manager(|m| m.set_service_enabled(&state, id, enabled, sink));
+        if let Some(Err(err)) = result {
+            tracing::warn!(%err, "set_service_enabled failed");
+        }
+        flush_side_effects(app_handle);
+        crate::badges::sync_shell_badges(app_handle);
+        let _ = app_handle.emit("service-state-changed", id);
+    }
+
+    /// Remove a service from the UI (after the user confirmed).
+    pub fn remove_service(app_handle: &AppHandle, id: ServiceId) {
+        let state = app_handle.state::<AppState>();
+        let sink = event_sink(app_handle.clone());
+        let result = with_manager(|m| m.remove_service(&state, id, sink));
+        if let Some(Err(err)) = result {
+            tracing::warn!(%err, "remove_service failed");
+        }
+        flush_side_effects(app_handle);
+        crate::badges::sync_shell_badges(app_handle);
+        let _ = app_handle.emit("service-state-changed", id);
     }
 
     pub fn reload_service(app_handle: &AppHandle, id: ServiceId) {

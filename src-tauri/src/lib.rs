@@ -9,6 +9,7 @@ mod notify;
 mod onepassword;
 mod recipes;
 mod scheduler;
+mod service_menu;
 mod services;
 mod state;
 mod ui_api;
@@ -32,6 +33,9 @@ pub fn run() {
                 )
                 .build(),
         )
+        .on_menu_event(|app, event| {
+            service_menu::handle_menu_event(app, event.id().as_ref());
+        })
         .invoke_handler(tauri::generate_handler![
             ui_api::app_info,
             ui_api::list_services,
@@ -53,6 +57,9 @@ pub fn run() {
             ui_api::set_top_inset,
             ui_api::get_diagnostics,
             ui_api::get_hotkey_status,
+            ui_api::show_service_menu,
+            ui_api::reorder_service,
+            ui_api::remove_service,
         ])
         .setup(|app| {
             app::create_main_window(app.handle())?;
