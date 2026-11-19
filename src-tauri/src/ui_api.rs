@@ -41,17 +41,28 @@ pub struct ServiceSummary {
 #[tauri::command]
 pub fn list_services(state: State<'_, AppState>) -> Vec<ServiceSummary> {
     let active = state.active();
-    state
-        .read_config()
-        .services
-        .iter()
-        .map(|svc| ServiceSummary {
-            id: svc.id,
-            name: svc.name.clone(),
-            state: state.lifecycle(svc.id),
-            active: active == Some(svc.id),
-        })
-        .collect()
+    let config = state.read_config();
+    let to_summary = |svc: &ServiceConfig| ServiceSummary {
+        id: svc.id,
+        name: svc.name.clone(),
+        state: state.lifecycle(svc.id),
+        active: active == Some(svc.id),
+    };
+    let Some(workspace) = config.workspaces.first() else {
+        return config.services.iter().map(to_summary).collect();
+    };
+    let mut out = Vec::with_capacity(config.services.len());
+    for id in &workspace.service_ids {
+        if let Some(svc) = config.services.iter().find(|s| s.id == *id) {
+            out.push(to_summary(svc));
+        }
+    }
+    for svc in &config.services {
+        if !workspace.service_ids.contains(&svc.id) {
+            out.push(to_summary(svc));
+        }
+    }
+    out
 }
 
 /// Registers a new custom-URL service in the current workspace (creating a
@@ -111,5 +122,23 @@ pub async fn activate_service(app: AppHandle, id: ServiceId) -> Result<(), Strin
     {
         let _ = (app, id);
         Err("service webviews are Windows-only".into())
+    }
+}
+
+/// Temporarily hide or restore the active service webview while a full-window
+/// sidebar modal (such as the Add Service form) is open.
+#[tauri::command]
+pub async fn set_modal_open(app: AppHandle, open: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        app.run_on_main_thread(move || {
+            crate::services::manager::runtime::set_modal_open(open);
+        })
+        .map_err(|err| err.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, open);
+        Ok(())
     }
 }

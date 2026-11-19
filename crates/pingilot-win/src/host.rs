@@ -45,8 +45,9 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM}
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, MoveWindow,
-    RegisterClassExW, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_VISIBLE,
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOP, MoveWindow,
+    RegisterClassExW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    ShowWindow, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_VISIBLE,
 };
 use windows::core::{HSTRING, Interface};
 
@@ -58,7 +59,10 @@ fn platform_err(err: windows::core::Error) -> HostError {
 
 struct ServiceEntry {
     hwnd: HWND,
-    controller: ICoreWebView2Controller,
+    bounds: Rect,
+    visible: bool,
+    memory_low: bool,
+    controller: Option<ICoreWebView2Controller>,
 }
 
 /// Real `WebviewHost`: owns the shared environment and one child window per
@@ -86,6 +90,10 @@ impl Host {
         sidebar_controller: &ICoreWebView2Controller,
     ) -> Result<Self, HostError> {
         let environment = environment_from_controller(sidebar_controller).map_err(platform_err)?;
+        tracing::debug!(
+            scale_factor,
+            "WebviewHost: attached to shared WebView2 environment"
+        );
         Ok(Self {
             environment,
             main_hwnd: HWND(main_hwnd as *mut _),
@@ -101,6 +109,10 @@ impl Host {
     pub fn set_scale_factor(&mut self, factor: f64) {
         *self.scale_factor.borrow_mut() = factor;
     }
+
+    pub fn scale_factor(&self) -> f64 {
+        *self.scale_factor.borrow()
+    }
 }
 
 impl WebviewHost for Host {
@@ -112,69 +124,112 @@ impl WebviewHost for Host {
     ) -> Result<(), HostError> {
         let scale_factor = *self.scale_factor.borrow();
         let physical = to_physical(spec.bounds, scale_factor);
-        let hwnd = create_child_window(self.main_hwnd, physical).map_err(platform_err)?;
+        let hwnd =
+            create_child_window(self.main_hwnd, physical, spec.visible).map_err(platform_err)?;
+
+        // Register the entry before async controller creation completes so
+        // intervening `set_bounds`, `set_visible`, `set_memory_low`, or
+        // `close` calls update it rather than failing with `NotFound`.
+        self.services.borrow_mut().insert(
+            id,
+            ServiceEntry {
+                hwnd,
+                bounds: spec.bounds,
+                visible: spec.visible,
+                memory_low: false,
+                controller: None,
+            },
+        );
 
         let services = self.services.clone();
+        let scale_factor_rc = self.scale_factor.clone();
         let params = NewController {
             id,
             url: spec.url.clone(),
-            visible: spec.visible,
             zoom: spec.zoom,
             user_agent: spec.user_agent.clone(),
             init_scripts: spec.init_scripts.clone().into(),
         };
 
-        // SAFETY: `self.environment` is kept alive by the sidebar's own
-        // controller for the app's lifetime; `options`/`handler` are COM
-        // objects WebView2 calls back into on this same UI thread once the
-        // controller is ready (fire-and-forget, see module docs).
-        unsafe {
-            let options = self
-                .environment
-                .CreateCoreWebView2ControllerOptions()
-                .map_err(platform_err)?;
-            options
-                .SetProfileName(&HSTRING::from(spec.profile_name.as_str()))
-                .map_err(platform_err)?;
+        let create_result: windows::core::Result<()> = (|| {
+            // SAFETY: `self.environment` is kept alive by the sidebar's own
+            // controller for the app's lifetime; `options`/`handler` are COM
+            // objects WebView2 calls back into on this same UI thread once the
+            // controller is ready (fire-and-forget, see module docs).
+            unsafe {
+                let options = self.environment.CreateCoreWebView2ControllerOptions()?;
+                options.SetProfileName(&HSTRING::from(spec.profile_name.as_str()))?;
 
-            let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
-                move |result, controller| {
-                    result?;
-                    let Some(controller) = controller else {
-                        warn!("WebviewHost: controller completed with no controller");
-                        return Ok(());
-                    };
-                    if let Err(err) = setup_new_controller(&controller, hwnd, params, on_event) {
-                        warn!(?err, "WebviewHost: post-create setup failed");
-                        return Ok(());
-                    }
-                    services
-                        .borrow_mut()
-                        .insert(id, ServiceEntry { hwnd, controller });
-                    Ok(())
-                },
-            ));
-            self.environment
-                .CreateCoreWebView2ControllerWithOptions(hwnd, &options, &handler)
-                .map_err(platform_err)?;
+                let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+                    move |result, controller| {
+                        if let Err(err) = result {
+                            warn!(?err, ?id, "WebviewHost: controller creation failed");
+                            return Err(err);
+                        }
+                        let Some(controller) = controller else {
+                            warn!(?id, "WebviewHost: controller completed with no controller");
+                            return Ok(());
+                        };
+                        let pending = services.borrow().get(&id).map(|entry| ControllerState {
+                            bounds: entry.bounds,
+                            visible: entry.visible,
+                            memory_low: entry.memory_low,
+                            scale: *scale_factor_rc.borrow(),
+                        });
+                        let Some(state) = pending else {
+                            // Closed while creation was in flight.
+                            controller.Close()?;
+                            return Ok(());
+                        };
+                        if let Err(err) =
+                            setup_new_controller(&controller, hwnd, params, state, on_event)
+                        {
+                            warn!(?err, ?id, "WebviewHost: post-create setup failed");
+                            return Ok(());
+                        }
+                        if let Some(entry) = services.borrow_mut().get_mut(&id) {
+                            entry.controller = Some(controller);
+                        } else {
+                            let _ = controller.Close();
+                        }
+                        Ok(())
+                    },
+                ));
+                self.environment
+                    .CreateCoreWebView2ControllerWithOptions(hwnd, &options, &handler)
+            }
+        })();
+        if let Err(err) = create_result {
+            self.services.borrow_mut().remove(&id);
+            // SAFETY: `hwnd` was created above and is not owned by any entry now.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return Err(platform_err(err));
         }
         Ok(())
     }
 
     fn set_visible(&mut self, id: ServiceId, visible: bool) -> Result<(), HostError> {
-        let services = self.services.borrow();
-        let entry = services.get(&id).ok_or(HostError::NotFound)?;
-        // SAFETY: `entry.controller` is kept alive by this struct for as
-        // long as the entry exists; plain property setter.
-        unsafe { entry.controller.SetIsVisible(visible) }.map_err(platform_err)
+        let mut services = self.services.borrow_mut();
+        let entry = services.get_mut(&id).ok_or(HostError::NotFound)?;
+        entry.visible = visible;
+        set_hwnd_visible(entry.hwnd, visible);
+        if let Some(controller) = &entry.controller {
+            // SAFETY: `controller` is kept alive by this struct for as
+            // long as the entry exists; plain property setter.
+            unsafe { controller.SetIsVisible(visible) }.map_err(platform_err)?;
+        }
+        Ok(())
     }
 
     fn set_bounds(&mut self, id: ServiceId, rect: Rect) -> Result<(), HostError> {
-        let services = self.services.borrow();
-        let entry = services.get(&id).ok_or(HostError::NotFound)?;
-        apply_bounds(
+        let mut services = self.services.borrow_mut();
+        let entry = services.get_mut(&id).ok_or(HostError::NotFound)?;
+        entry.bounds = rect;
+        apply_bounds_optional(
             entry.hwnd,
-            &entry.controller,
+            entry.controller.as_ref(),
             rect,
             *self.scale_factor.borrow(),
         );
@@ -182,38 +237,25 @@ impl WebviewHost for Host {
     }
 
     fn set_memory_low(&mut self, id: ServiceId, low: bool) -> Result<(), HostError> {
-        let services = self.services.borrow();
-        let entry = services.get(&id).ok_or(HostError::NotFound)?;
-        // SAFETY: see above; `ICoreWebView2_19` is a version cast of the
-        // live `ICoreWebView2`, `SetMemoryUsageTargetLevel` a plain setter.
-        unsafe {
-            let webview = entry.controller.CoreWebView2().map_err(platform_err)?;
-            let memory: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_19 =
-                webview.cast().map_err(platform_err)?;
-            use webview2_com::Microsoft::Web::WebView2::Win32::{
-                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-            };
-            let level = if low {
-                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-            } else {
-                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-            };
-            memory
-                .SetMemoryUsageTargetLevel(level)
-                .map_err(platform_err)
+        let mut services = self.services.borrow_mut();
+        let entry = services.get_mut(&id).ok_or(HostError::NotFound)?;
+        entry.memory_low = low;
+        if let Some(controller) = &entry.controller {
+            set_controller_memory_low(controller, low)?;
         }
+        Ok(())
     }
 
     fn try_suspend(&mut self, id: ServiceId) -> Result<bool, HostError> {
         let services = self.services.borrow();
         let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let controller = entry.controller.as_ref().ok_or(HostError::NotFound)?;
         // SAFETY: see above; `TrySuspend` is async but fire-and-forget is
         // fine here — M1/M4's `ServiceManager` reacts to the result through
         // its own event, not this call's return value (the trait's `bool`
         // return is for `FakeHost`'s synchronous tests).
         unsafe {
-            let webview = entry.controller.CoreWebView2().map_err(platform_err)?;
+            let webview = controller.CoreWebView2().map_err(platform_err)?;
             let suspendable: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3 =
                 webview.cast().map_err(platform_err)?;
             let handler = TrySuspendCompletedHandler::create(Box::new(|result, succeeded| {
@@ -232,9 +274,10 @@ impl WebviewHost for Host {
     fn resume(&mut self, id: ServiceId) -> Result<(), HostError> {
         let services = self.services.borrow();
         let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let controller = entry.controller.as_ref().ok_or(HostError::NotFound)?;
         // SAFETY: see above; `Resume` is a plain COM call.
         unsafe {
-            let webview = entry.controller.CoreWebView2().map_err(platform_err)?;
+            let webview = controller.CoreWebView2().map_err(platform_err)?;
             let suspendable: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3 =
                 webview.cast().map_err(platform_err)?;
             suspendable.Resume().map_err(platform_err)
@@ -244,9 +287,10 @@ impl WebviewHost for Host {
     fn reload(&mut self, id: ServiceId) -> Result<(), HostError> {
         let services = self.services.borrow();
         let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let controller = entry.controller.as_ref().ok_or(HostError::NotFound)?;
         // SAFETY: see above.
         unsafe {
-            let webview = entry.controller.CoreWebView2().map_err(platform_err)?;
+            let webview = controller.CoreWebView2().map_err(platform_err)?;
             webview.Reload().map_err(platform_err)
         }
     }
@@ -254,10 +298,11 @@ impl WebviewHost for Host {
     fn execute_script(&mut self, id: ServiceId, js: &str) -> Result<(), HostError> {
         let services = self.services.borrow();
         let entry = services.get(&id).ok_or(HostError::NotFound)?;
+        let controller = entry.controller.as_ref().ok_or(HostError::NotFound)?;
         // SAFETY: see above; fire-and-forget, result discarded like the
         // M0 spike's probes — no caller needs the returned JSON yet.
         unsafe {
-            let webview = entry.controller.CoreWebView2().map_err(platform_err)?;
+            let webview = controller.CoreWebView2().map_err(platform_err)?;
             let handler = ExecuteScriptCompletedHandler::create(Box::new(|result, _json| {
                 if let Err(err) = result {
                     warn!(?err, "WebviewHost: execute_script failed");
@@ -280,10 +325,38 @@ impl WebviewHost for Host {
         // not shared; closing the controller before destroying its parent
         // window matches WebView2's documented teardown order.
         unsafe {
-            let _ = entry.controller.Close();
+            if let Some(controller) = entry.controller {
+                let _ = controller.Close();
+            }
             let _ = DestroyWindow(entry.hwnd);
         }
         Ok(())
+    }
+}
+
+fn set_controller_memory_low(
+    controller: &ICoreWebView2Controller,
+    low: bool,
+) -> Result<(), HostError> {
+    // SAFETY: `controller` is live on the UI thread; `ICoreWebView2_19` is a
+    // version cast of its live `ICoreWebView2`, `SetMemoryUsageTargetLevel` is
+    // a plain property setter.
+    unsafe {
+        let webview = controller.CoreWebView2().map_err(platform_err)?;
+        let memory: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_19 =
+            webview.cast().map_err(platform_err)?;
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        };
+        let level = if low {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        memory
+            .SetMemoryUsageTargetLevel(level)
+            .map_err(platform_err)
     }
 }
 
@@ -293,10 +366,16 @@ impl WebviewHost for Host {
 struct NewController {
     id: ServiceId,
     url: String,
-    visible: bool,
     zoom: f64,
     user_agent: Option<String>,
     init_scripts: VecDeque<String>,
+}
+
+struct ControllerState {
+    bounds: Rect,
+    visible: bool,
+    memory_low: bool,
+    scale: f64,
 }
 
 /// Runs once, right after WebView2 hands back a freshly created controller:
@@ -307,12 +386,12 @@ fn setup_new_controller(
     controller: &ICoreWebView2Controller,
     hwnd: HWND,
     params: NewController,
+    state: ControllerState,
     on_event: HostEventSink,
 ) -> windows::core::Result<()> {
     let NewController {
         id,
         url,
-        visible,
         zoom,
         user_agent,
         init_scripts,
@@ -362,19 +441,14 @@ fn setup_new_controller(
         },
     ));
 
+    apply_bounds_optional(hwnd, Some(controller), state.bounds, state.scale);
+    set_hwnd_visible(hwnd, state.visible);
+
     // SAFETY: `controller` was just handed to us by WebView2's own
     // completion handler, so it's live; these are ordinary property
     // setters, event registration and a navigate call, all on the UI thread.
     unsafe {
-        let mut client = RECT::default();
-        windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client)?;
-        controller.SetBounds(RECT {
-            left: 0,
-            top: 0,
-            right: client.right,
-            bottom: client.bottom,
-        })?;
-        controller.SetIsVisible(visible)?;
+        controller.SetIsVisible(state.visible)?;
         controller.SetZoomFactor(zoom)?;
 
         let webview = controller.CoreWebView2()?;
@@ -403,6 +477,14 @@ fn setup_new_controller(
 
         add_scripts_then_navigate(webview, init_scripts, HSTRING::from(url.as_str()));
     }
+    if state.memory_low {
+        let _ = set_controller_memory_low(controller, true);
+    }
+    tracing::debug!(
+        ?id,
+        visible = state.visible,
+        "WebviewHost: controller ready"
+    );
     Ok(())
 }
 
@@ -454,24 +536,57 @@ fn to_physical(rect: Rect, scale: f64) -> RECT {
 }
 
 /// Repositions the child window within the main window (physical pixels),
-/// then sets the controller's bounds to match that window's own client
-/// rect — `Bounds` is relative to whichever `HWND` the controller was
-/// created against, not to that window's parent (see module docs).
-fn apply_bounds(hwnd: HWND, controller: &ICoreWebView2Controller, rect: Rect, scale: f64) {
+/// then sets the controller's bounds (when already created) to match that
+/// window's own client rect — `Bounds` is relative to whichever `HWND` the
+/// controller was created against, not to that window's parent (see module docs).
+fn apply_bounds_optional(
+    hwnd: HWND,
+    controller: Option<&ICoreWebView2Controller>,
+    rect: Rect,
+    scale: f64,
+) {
     let physical = to_physical(rect, scale);
-    let width = physical.right - physical.left;
-    let height = physical.bottom - physical.top;
-    // SAFETY: `hwnd`/`controller` are this service's own, kept alive by its
-    // `ServiceEntry` for as long as this call can run; both are ordinary
-    // repositioning calls on the UI thread.
+    let width = (physical.right - physical.left).max(0);
+    let height = (physical.bottom - physical.top).max(0);
+    tracing::debug!(
+        left = physical.left,
+        top = physical.top,
+        width,
+        height,
+        scale,
+        "WebviewHost: applied bounds"
+    );
+    // SAFETY: `hwnd`/optional `controller` are this service's own, kept
+    // alive by its `ServiceEntry` for as long as this call can run; both
+    // are ordinary repositioning calls on the UI thread.
     unsafe {
         let _ = MoveWindow(hwnd, physical.left, physical.top, width, height, true);
-        let _ = controller.SetBounds(RECT {
-            left: 0,
-            top: 0,
-            right: width,
-            bottom: height,
-        });
+        if let Some(controller) = controller {
+            let _ = controller.SetBounds(RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            });
+        }
+    }
+}
+
+fn set_hwnd_visible(hwnd: HWND, visible: bool) {
+    // SAFETY: `hwnd` is a live child window owned by `ServiceEntry` on the UI thread.
+    unsafe {
+        let _ = ShowWindow(hwnd, if visible { SW_SHOWNA } else { SW_HIDE });
+        if visible {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
     }
 }
 
@@ -518,27 +633,49 @@ unsafe extern "system" fn wnd_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-fn create_child_window(parent: HWND, bounds: RECT) -> windows::core::Result<HWND> {
+fn create_child_window(parent: HWND, bounds: RECT, visible: bool) -> windows::core::Result<HWND> {
     ensure_window_class_registered();
+    let style = if visible {
+        WS_CHILD | WS_VISIBLE
+    } else {
+        WS_CHILD
+    };
+    let width = (bounds.right - bounds.left).max(0);
+    let height = (bounds.bottom - bounds.top).max(0);
     // SAFETY: `WINDOW_CLASS` names a class registered above on this same
     // thread; `parent` is the live main window handle passed in by the
     // caller, which outlives every child window created from it.
-    unsafe {
+    let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_NOACTIVATE,
             WINDOW_CLASS,
             windows::core::w!(""),
-            WS_CHILD | WS_VISIBLE,
+            style,
             bounds.left,
             bounds.top,
-            bounds.right - bounds.left,
-            bounds.bottom - bounds.top,
+            width,
+            height,
             Some(parent),
             None,
             None,
             None,
-        )
+        )?
+    };
+    if visible {
+        // SAFETY: `hwnd` was just created above and is live on this UI thread.
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
     }
+    Ok(hwnd)
 }
 
 /// Pulls the one shared `ICoreWebView2Environment` out of an existing
@@ -557,5 +694,44 @@ fn environment_from_controller(
             .cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2>()?
             .Environment()?;
         environment.cast::<ICoreWebView2Environment10>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_physical_aligns_rail_across_dpi_scales() {
+        let logical = Rect {
+            x: 64.0,
+            y: 0.0,
+            width: 1136.0,
+            height: 800.0,
+        };
+
+        let p100 = to_physical(logical, 1.0);
+        assert_eq!(
+            (p100.left, p100.top, p100.right, p100.bottom),
+            (64, 0, 1200, 800)
+        );
+
+        let p125 = to_physical(logical, 1.25);
+        assert_eq!(
+            (p125.left, p125.top, p125.right, p125.bottom),
+            (80, 0, 1500, 1000)
+        );
+
+        let p150 = to_physical(logical, 1.5);
+        assert_eq!(
+            (p150.left, p150.top, p150.right, p150.bottom),
+            (96, 0, 1800, 1200)
+        );
+
+        let p200 = to_physical(logical, 2.0);
+        assert_eq!(
+            (p200.left, p200.top, p200.right, p200.bottom),
+            (128, 0, 2400, 1600)
+        );
     }
 }

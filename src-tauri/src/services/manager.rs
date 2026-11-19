@@ -28,6 +28,7 @@ pub struct ServiceManager<H: WebviewHost> {
     host: H,
     active: Option<ServiceId>,
     bounds: Rect,
+    modal_open: bool,
 }
 
 impl<H: WebviewHost> ServiceManager<H> {
@@ -36,6 +37,7 @@ impl<H: WebviewHost> ServiceManager<H> {
             host,
             active: None,
             bounds,
+            modal_open: false,
         }
     }
 
@@ -61,7 +63,20 @@ impl<H: WebviewHost> ServiceManager<H> {
         if let Some(previous) = self.active.filter(|&previous| previous != id) {
             self.drive(state, previous, lifecycle::Event::Deactivate, no_sink());
         }
+        let already_had_webview = state.lifecycle(id).has_webview();
+        let was_modal_open = self.modal_open;
+        self.modal_open = false;
         self.drive(state, id, lifecycle::Event::Activate, on_event);
+        if already_had_webview {
+            if let Err(err) = self.host.set_bounds(id, self.bounds) {
+                tracing::warn!(?err, "ServiceManager: set_bounds failed on activate");
+            }
+            if was_modal_open && self.active == Some(id) {
+                if let Err(err) = self.host.set_visible(id, true) {
+                    tracing::warn!(?err, "ServiceManager: set_visible failed on activate");
+                }
+            }
+        }
         self.active = Some(id);
         state.set_active(Some(id));
         state.write_config(|config| {
@@ -73,6 +88,17 @@ impl<H: WebviewHost> ServiceManager<H> {
                 workspace.touch_active(id);
             }
         });
+    }
+
+    /// Hide or show the active service webview so full-window UI modals can
+    /// render over the service area (SPEC "UI shell").
+    pub fn set_modal_open(&mut self, open: bool) {
+        self.modal_open = open;
+        if let Some(id) = self.active {
+            if let Err(err) = self.host.set_visible(id, !open) {
+                tracing::warn!(?err, "ServiceManager: set_visible failed for modal");
+            }
+        }
     }
 
     /// A real `WebviewHost` pushed this back (`NavigationCompleted`,
@@ -118,6 +144,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                 return;
             }
         };
+        tracing::debug!(?id, ?current, ?next, "ServiceManager: lifecycle transition");
         for effect in effects {
             self.perform(state, id, effect, on_event.clone());
         }
@@ -132,11 +159,13 @@ impl<H: WebviewHost> ServiceManager<H> {
         on_event: HostEventSink,
     ) {
         let result = match effect {
-            Effect::CreateWebview { visible } => match self.spec_for(state, id, visible) {
-                Some(spec) => self.host.create(id, &spec, on_event),
-                None => return,
-            },
-            Effect::SetVisible(visible) => self.host.set_visible(id, visible),
+            Effect::CreateWebview { visible } => {
+                match self.spec_for(state, id, visible && !self.modal_open) {
+                    Some(spec) => self.host.create(id, &spec, on_event),
+                    None => return,
+                }
+            }
+            Effect::SetVisible(visible) => self.host.set_visible(id, visible && !self.modal_open),
             Effect::SetMemoryLow(low) => self.host.set_memory_low(id, low),
             Effect::TrySuspend => self.host.try_suspend(id).map(|_| ()),
             Effect::Resume => self.host.resume(id),
@@ -240,11 +269,19 @@ pub mod runtime {
         with_manager(|manager| manager.relayout(bounds));
     }
 
+    pub fn set_modal_open(open: bool) {
+        with_manager(|manager| manager.set_modal_open(open));
+    }
+
     /// `manager.host` is a private field of the parent module's
     /// `ServiceManager`, reachable here because `runtime` is declared
     /// inside that same module.
     pub fn set_scale_factor(factor: f64) {
         with_manager(|manager| manager.host.set_scale_factor(factor));
+    }
+
+    pub fn scale_factor() -> Option<f64> {
+        with_manager(|manager| manager.host.scale_factor())
     }
 }
 
@@ -431,6 +468,127 @@ mod tests {
                 assert!(spec.visible);
             }
             other => panic!("expected Create, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn reactivating_background_service_after_relayout_updates_its_bounds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let a = service(true);
+        let b = service(true);
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = vec![a.id, b.id];
+            cfg.workspaces.push(ws);
+            cfg.services.push(a.clone());
+            cfg.services.push(b.clone());
+            pingilot_core::config::save(&path, &cfg).expect("save");
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+
+        manager.activate(&state, a.id, no_sink());
+        manager.handle_host_event(&state, a.id, HostEvent::NavigationCompleted);
+        manager.activate(&state, b.id, no_sink());
+        manager.handle_host_event(&state, b.id, HostEvent::NavigationCompleted);
+
+        let new_bounds = Rect {
+            x: 64.0,
+            y: 0.0,
+            width: 900.0,
+            height: 700.0,
+        };
+        manager.relayout(new_bounds);
+        manager.host.calls.clear();
+
+        manager.activate(&state, a.id, no_sink());
+        assert!(
+            manager
+                .host
+                .calls
+                .contains(&HostCall::SetBounds(a.id, new_bounds)),
+            "expected SetBounds for reactivated background service, got {:?}",
+            manager.host.calls
+        );
+    }
+
+    #[test]
+    fn set_modal_open_hides_and_restores_active_webview() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let a = service(true);
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = vec![a.id];
+            cfg.workspaces.push(ws);
+            cfg.services.push(a.clone());
+            pingilot_core::config::save(&path, &cfg).expect("save");
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+
+        manager.activate(&state, a.id, no_sink());
+        manager.handle_host_event(&state, a.id, HostEvent::NavigationCompleted);
+        manager.host.calls.clear();
+
+        manager.set_modal_open(true);
+        manager.set_modal_open(false);
+
+        assert_eq!(
+            manager.host.calls,
+            vec![
+                HostCall::SetVisible(a.id, false),
+                HostCall::SetVisible(a.id, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn ten_services_survive_restart_in_order_and_last_active_loads_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let services: Vec<ServiceConfig> = (1..=10)
+            .map(|i| {
+                ServiceConfig::new(
+                    "custom",
+                    format!("Svc {i}"),
+                    format!("https://s{i}.example"),
+                )
+            })
+            .collect();
+        let expected_ids: Vec<ServiceId> = services.iter().map(|s| s.id).collect();
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = expected_ids.clone();
+            cfg.workspaces.push(ws);
+            cfg.services = services;
+            pingilot_core::config::save(&path, &cfg).expect("save");
+        }
+
+        {
+            let state = AppState::load(path.clone());
+            let mut manager = fake_manager();
+            manager.activate(&state, expected_ids[6], no_sink());
+        }
+
+        let reloaded = AppState::load(path);
+        let mut manager = fake_manager();
+        manager.startup(&reloaded, no_sink());
+
+        assert_eq!(
+            reloaded.read_config().workspaces[0].service_ids,
+            expected_ids
+        );
+        assert_eq!(manager.active, Some(expected_ids[6]));
+        assert_eq!(reloaded.lifecycle(expected_ids[6]), Lifecycle::Loading);
+        for (idx, id) in expected_ids.iter().enumerate() {
+            if idx != 6 {
+                assert_eq!(reloaded.lifecycle(*id), Lifecycle::Unloaded);
+            }
         }
     }
 }

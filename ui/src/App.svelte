@@ -5,6 +5,7 @@
     listServices,
     addCustomService,
     activateService,
+    setModalOpen,
     onServiceEvents,
     type ServiceSummary,
     type UnlistenFn,
@@ -49,7 +50,18 @@
     }
   }
 
+  async function toggleAddForm(open: boolean) {
+    showAddForm = open;
+    addError = null;
+    await setModalOpen(open);
+  }
+
   async function onActivate(id: string) {
+    if (showAddForm) {
+      showAddForm = false;
+      addError = null;
+      await setModalOpen(false);
+    }
     await activateService(id);
     await refresh();
   }
@@ -58,10 +70,12 @@
     event.preventDefault();
     addError = null;
     try {
-      await addCustomService(newName, newUrl);
+      const id = await addCustomService(newName, newUrl);
       newName = '';
       newUrl = '';
       showAddForm = false;
+      await setModalOpen(false);
+      await activateService(id);
       await refresh();
     } catch (err) {
       addError = String(err);
@@ -102,7 +116,7 @@
       class="add"
       type="button"
       title="Add service"
-      onclick={() => (showAddForm = !showAddForm)}
+      onclick={() => toggleAddForm(!showAddForm)}
     >
       +
     </button>
@@ -123,7 +137,7 @@
         <p class="error">{addError}</p>
       {/if}
       <div class="actions">
-        <button type="button" onclick={() => (showAddForm = false)}>Cancel</button>
+        <button type="button" onclick={() => toggleAddForm(false)}>Cancel</button>
         <button type="submit">Add</button>
       </div>
     </form>

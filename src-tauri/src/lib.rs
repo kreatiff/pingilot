@@ -19,11 +19,21 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             app::focus_main(app)
         }))
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             ui_api::app_info,
             ui_api::list_services,
             ui_api::add_custom_service,
             ui_api::activate_service,
+            ui_api::set_modal_open,
         ])
         .setup(|app| {
             app::create_main_window(app.handle())?;

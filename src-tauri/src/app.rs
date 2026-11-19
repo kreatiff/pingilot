@@ -5,9 +5,12 @@
 //! Never create webviews inside a synchronous Tauri command (WebView2 deadlock).
 
 use pingilot_core::host::Rect;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::WebviewBuilder;
 use tauri::window::WindowBuilder;
 use tauri::{AppHandle, LogicalPosition, Manager, WebviewUrl, WindowEvent};
+use tauri_plugin_window_state::{AppHandleExt as _, StateFlags};
 
 use crate::state::AppState;
 
@@ -16,6 +19,10 @@ pub const SIDEBAR_WEBVIEW: &str = "sidebar";
 
 /// Left rail width in logical pixels (SPEC "UI shell").
 const RAIL_WIDTH: i32 = 64;
+
+const WINDOW_STATE_FLAGS: StateFlags = StateFlags::from_bits_retain(
+    StateFlags::SIZE.bits() | StateFlags::POSITION.bits() | StateFlags::MAXIMIZED.bits(),
+);
 
 pub fn init_tracing() {
     // TODO(M1): rolling daily files in app_local_data_dir()/logs via tracing-appender, 7 kept.
@@ -58,6 +65,43 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     init_service_manager(app, &window, &sidebar, size.width, size.height)?;
 
     watch_layout(&window);
+    setup_tray(app)?;
+    Ok(())
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show_hide = MenuItem::with_id(app, "show_hide", "Show / Hide", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_hide, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .tooltip("Pingilot")
+        .show_menu_on_left_click(false)
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show_hide" => toggle_main(app),
+            "quit" => {
+                let _ = app.save_window_state(WINDOW_STATE_FLAGS);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_main(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    builder.build(app)?;
     Ok(())
 }
 
@@ -99,46 +143,73 @@ fn init_service_manager(
 }
 
 /// Keeps service webviews aligned with the rail across resizes and DPI
-/// changes (M1 acceptance box). Both events fire on the main thread, same
-/// as `ServiceManager`'s thread-local, so no `run_on_main_thread` hop is
-/// needed here (unlike commands, which run off the main thread).
+/// changes (M1 acceptance box) and handles close-to-tray. Both resize/DPI
+/// events fire on the main thread, same as `ServiceManager`'s thread-local,
+/// so no `run_on_main_thread` hop is needed here (unlike commands, which run
+/// off the main thread).
 fn watch_layout(window: &tauri::window::Window) {
-    #[cfg(windows)]
-    {
-        let window_for_closure = window.clone();
-        window.on_window_event(move |event| match event {
-            WindowEvent::Resized(physical) => {
-                let Ok(scale_factor) = window_for_closure.scale_factor() else {
-                    return;
-                };
-                let logical = physical.to_logical::<f64>(scale_factor);
-                crate::services::manager::runtime::relayout(service_area(
-                    logical.width,
-                    logical.height,
-                ));
+    let window_for_closure = window.clone();
+    window.on_window_event(move |event| match event {
+        #[cfg(windows)]
+        WindowEvent::Resized(physical) => {
+            if physical.width == 0 || physical.height == 0 {
+                return;
             }
-            WindowEvent::ScaleFactorChanged {
-                scale_factor,
-                new_inner_size,
-                ..
-            } => {
-                crate::services::manager::runtime::set_scale_factor(*scale_factor);
-                let logical = new_inner_size.to_logical::<f64>(*scale_factor);
-                crate::services::manager::runtime::relayout(service_area(
-                    logical.width,
-                    logical.height,
-                ));
+            let Some(scale_factor) = crate::services::manager::runtime::scale_factor()
+                .or_else(|| window_for_closure.scale_factor().ok())
+            else {
+                return;
+            };
+            let logical = physical.to_logical::<f64>(scale_factor);
+            crate::services::manager::runtime::relayout(service_area(
+                logical.width,
+                logical.height,
+            ));
+        }
+        #[cfg(windows)]
+        WindowEvent::ScaleFactorChanged {
+            scale_factor,
+            new_inner_size,
+            ..
+        } => {
+            crate::services::manager::runtime::set_scale_factor(*scale_factor);
+            let logical = new_inner_size.to_logical::<f64>(*scale_factor);
+            crate::services::manager::runtime::relayout(service_area(
+                logical.width,
+                logical.height,
+            ));
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            let close_to_tray = window_for_closure
+                .state::<AppState>()
+                .read_config()
+                .settings
+                .close_to_tray;
+            let _ = window_for_closure
+                .app_handle()
+                .save_window_state(WINDOW_STATE_FLAGS);
+            if close_to_tray {
+                tracing::debug!("CloseRequested with close_to_tray=true; hiding window to tray");
+                api.prevent_close();
+                let _ = window_for_closure.hide();
             }
-            _ => {}
-        });
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = window;
+        }
+        _ => {}
+    });
+}
+
+pub fn toggle_main(app: &AppHandle) {
+    if let Some(window) = app.get_window(MAIN_WINDOW) {
+        if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
+            let _ = window.hide();
+        } else {
+            focus_main(app);
+        }
     }
 }
 
 pub fn focus_main(app: &AppHandle) {
+    tracing::info!("focusing main window");
     if let Some(window) = app.get_window(MAIN_WINDOW) {
         let _ = window.unminimize();
         let _ = window.show();

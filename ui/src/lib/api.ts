@@ -52,6 +52,14 @@ export async function activateService(id: string): Promise<void> {
   await invoke('activate_service', { id });
 }
 
+export async function setModalOpen(open: boolean): Promise<void> {
+  try {
+    await invoke('set_modal_open', { open });
+  } catch {
+    // Ignore outside Tauri (e.g. plain `pnpm dev` in a browser).
+  }
+}
+
 /** Resolves once all three listeners are attached; call the returned
  * function to detach them (e.g. on component destroy). */
 export async function onServiceEvents(onChange: () => void): Promise<UnlistenFn> {

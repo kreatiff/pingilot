@@ -20,6 +20,7 @@ tauri-build = { version = "2", features = [] }
 # that environment's shape, so bump deliberately and re-check the ADR.
 tauri = { version = "~2.11", features = ["unstable", "tray-icon", "image-png"] }
 tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
