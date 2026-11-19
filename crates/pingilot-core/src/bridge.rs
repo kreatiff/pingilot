@@ -122,6 +122,20 @@ pub enum BridgeError {
     BadFileName,
 }
 
+impl BridgeError {
+    /// A fixed label for logging. Unlike `Display`, never echoes page-controlled text.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::TooLarge => "too_large",
+            Self::NotJson => "not_json",
+            Self::WrongChannel => "wrong_channel",
+            Self::UnsupportedVersion => "unsupported_version",
+            Self::Invalid(_) => "invalid",
+            Self::BadFileName => "bad_file_name",
+        }
+    }
+}
+
 /// Parse and validate one message received through `WebMessageReceived`.
 pub fn parse(raw: &str) -> Result<PageMessage, BridgeError> {
     if raw.len() > MAX_MESSAGE_BYTES {

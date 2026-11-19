@@ -89,7 +89,7 @@ impl BridgeTracker {
         let msg = match parse(raw) {
             Ok(msg) => msg,
             Err(err) => {
-                tracing::debug!(?id, ?err, "bridge: rejected message");
+                tracing::debug!(?id, kind = err.kind(), "bridge: rejected message");
                 return Vec::new();
             }
         };
