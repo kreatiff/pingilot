@@ -8,6 +8,7 @@ mod notify;
 mod onepassword;
 mod scheduler;
 mod services;
+mod state;
 mod ui_api;
 
 pub fn run() {
@@ -18,7 +19,12 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             app::focus_main(app)
         }))
-        .invoke_handler(tauri::generate_handler![ui_api::app_info])
+        .invoke_handler(tauri::generate_handler![
+            ui_api::app_info,
+            ui_api::list_services,
+            ui_api::add_custom_service,
+            ui_api::activate_service,
+        ])
         .setup(|app| {
             app::create_main_window(app.handle())?;
             Ok(())

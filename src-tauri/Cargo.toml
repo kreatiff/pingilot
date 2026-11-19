@@ -25,9 +25,15 @@ serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 pingilot-core.workspace = true
+url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 pingilot-win.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+uuid.workspace = true
+pingilot-core = { workspace = true, features = ["fake-host"] }
 
 [lints]
 workspace = true

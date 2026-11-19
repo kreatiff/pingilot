@@ -3,7 +3,7 @@
 //! SPEC: "Conventions and testing". `pingilot-win` implements [`WebviewHost`]
 //! on WebView2; tests use [`FakeHost`].
 
-use std::sync::Arc;
+use std::rc::Rc;
 
 use crate::ServiceId;
 
@@ -16,10 +16,13 @@ pub enum HostEvent {
     ProcessFailed,
 }
 
-/// `create`'s event callback. `Send + Sync` because it's stored inside a
-/// COM handler and `Arc`-shared; everything it does must itself be safe to
-/// call from the UI thread (SPEC "Threading rules").
-pub type HostEventSink = Arc<dyn Fn(ServiceId, HostEvent) + Send + Sync>;
+/// `create`'s event callback. `Rc`, not `Arc`, and deliberately not `Send`:
+/// every WebView2 COM call lives on one UI thread only (SPEC "Threading
+/// rules"), and a real sink typically closes over COM state that isn't
+/// `Send` either, so requiring it here would just force a wrapper that
+/// panics if ever actually sent across threads instead of catching the
+/// mistake at compile time.
+pub type HostEventSink = Rc<dyn Fn(ServiceId, HostEvent)>;
 
 /// Logical (DPI-independent) rectangle in the main window's client area.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -200,6 +203,8 @@ mod fake {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::cell::RefCell;
+
     use super::*;
 
     #[test]
@@ -216,16 +221,16 @@ mod tests {
             visible: true,
             bounds: Rect::default(),
         };
-        let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let received = Rc::new(RefCell::new(Vec::new()));
         let recorder = received.clone();
         host.create(
             id,
             &spec,
-            Arc::new(move |id, event| recorder.lock().unwrap().push((id, event))),
+            Rc::new(move |id, event| recorder.borrow_mut().push((id, event))),
         )
         .unwrap();
         host.fire(id, HostEvent::NavigationCompleted);
-        let got = received.lock().unwrap().clone();
+        let got = received.borrow().clone();
         assert_eq!(got, vec![(id, HostEvent::NavigationCompleted)]);
         assert!(host.try_suspend(id).unwrap());
         host.close(id).unwrap();

@@ -25,4 +25,4 @@
 pub use pingilot_core::host::WebviewHost;
 
 #[cfg(windows)]
-pub mod spike;
+pub mod host;
