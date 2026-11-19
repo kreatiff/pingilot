@@ -324,7 +324,14 @@ fn setup_new_controller(
     // review after an earlier draft granted every kind. Built outside the
     // `unsafe` block below so its own inner `unsafe` (for the COM calls on
     // `args`) isn't flagged as redundantly nested under it.
-    let origin_url = url.clone();
+    //
+    // Compares *parsed* origins (scheme + host + port), not strings: an
+    // earlier version checked `service_url.starts_with(requester_origin)`,
+    // which a requester origin that happens to be a textual prefix of the
+    // service's URL (not actually the same origin) could satisfy — a
+    // security review on the M0 spike this carried forward from flagged
+    // exactly that pattern.
+    let service_origin = url::Url::parse(&url).map(|u| u.origin());
     let permission_handler = PermissionRequestedEventHandler::create(Box::new(
         move |_sender, args: Option<ICoreWebView2PermissionRequestedEventArgs>| {
             if let Some(args) = args {
@@ -335,11 +342,16 @@ fn setup_new_controller(
                     args.PermissionKind(&mut kind)?;
                     let mut uri = windows::core::PWSTR::null();
                     args.Uri(&mut uri)?;
-                    let origin = uri.to_string().unwrap_or_default();
-                    if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS
-                        && !origin.is_empty()
-                        && origin_url.starts_with(&origin)
-                    {
+                    let requester_origin = uri
+                        .to_string()
+                        .ok()
+                        .and_then(|s| url::Url::parse(&s).ok())
+                        .map(|u| u.origin());
+                    let same_origin = matches!(
+                        (&service_origin, &requester_origin),
+                        (Ok(a), Some(b)) if a == b
+                    );
+                    if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS && same_origin {
                         args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
                     } else {
                         args.SetState(COREWEBVIEW2_PERMISSION_STATE_DEFAULT)?;

@@ -2467,6 +2467,7 @@ dependencies = [
  "pingilot-core",
  "thiserror 2.0.21",
  "tracing",
+ "url",
  "webview2-com",
  "windows",
 ]
