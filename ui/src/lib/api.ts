@@ -402,6 +402,8 @@ export interface ServiceChange {
   url: string;
   fields: string[];
   customCode: boolean;
+  /** Moves to another site: granted permissions and a shared profile are reset. */
+  resetsTrust: boolean;
 }
 
 export interface ImportPreview {

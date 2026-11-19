@@ -15,6 +15,7 @@ No network code: "online sync" means keeping the config file in a folder a sync 
   settings) and sees what changes first. Machine-specific settings (start with Windows, start hidden,
   global hotkey, memory cap) are off by default and only applied when ticked.
 - `dnd` and `onepassword` are never exported or imported (runtime toggle; local `op` path/account).
+- A file never carries trust: permissions and profiles are not imported (new services get no allow grants and their own profile; updated ones keep theirs), and an update that moves a service to another site (origin or recipe) resets both. Service ids come from the file on purpose (sync matches on them); the profile folder is `svc-<id>`, and a new service whose id equals a removed service's id reuses that profile's data, which is origin-scoped and needs a UUID the file author cannot know, so ids are not re-minted.
 - Imported content is untrusted: URLs must be http(s), text sizes are capped, custom JS/CSS are
   flagged in the review, everything goes through the same validation as the UI.
 

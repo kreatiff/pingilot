@@ -1011,6 +1011,9 @@
                     {#if change.fields.length > 0}
                       <span class="meta">Changes: {change.fields.join(', ')}</span>
                     {/if}
+                    {#if change.resetsTrust}
+                      <span class="warn">Moves to a different site: its granted permissions and shared sign-in profile are reset.</span>
+                    {/if}
                     {#if change.customCode}
                       <span class="warn">Includes custom code that will run in this service.</span>
                     {/if}

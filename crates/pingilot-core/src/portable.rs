@@ -244,6 +244,9 @@ pub struct ServiceChange {
     pub fields: Vec<String>,
     /// The imported service carries custom JavaScript or CSS.
     pub custom_code: bool,
+    /// An existing service that would move to another site or recipe: its granted permissions
+    /// and shared profile are reset instead of following it there.
+    pub resets_trust: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -312,6 +315,16 @@ fn service_value(service: &ServiceConfig) -> Value {
     serde_json::to_value(service).unwrap_or(Value::Null)
 }
 
+/// Scheme, host and port of an address, so a change of site can be told from a change of path.
+fn origin_of(url: &str) -> Option<String> {
+    Some(url::Url::parse(url).ok()?.origin().ascii_serialization())
+}
+
+/// The import would point `existing` at another site or recipe.
+fn moves_site(existing: &ServiceConfig, incoming: &ServiceConfig) -> bool {
+    existing.recipe_id != incoming.recipe_id || origin_of(&existing.url) != origin_of(&incoming.url)
+}
+
 fn has_code(code: &Option<String>) -> bool {
     code.as_ref().is_some_and(|c| !c.trim().is_empty())
 }
@@ -331,6 +344,7 @@ pub fn preview(current: &Config, file: &PortableConfig) -> Result<ImportPreview,
                 url: incoming.url.clone(),
                 fields: Vec::new(),
                 custom_code: carries_code,
+                resets_trust: false,
             });
             continue;
         };
@@ -359,6 +373,7 @@ pub fn preview(current: &Config, file: &PortableConfig) -> Result<ImportPreview,
             url: incoming.url.clone(),
             fields: differing.iter().map(|k| field_label(k)).collect(),
             custom_code: carries_code && code_changed,
+            resets_trust: moves_site(existing, incoming),
         });
     }
     let (now, then) = (to_object(&current.settings)?, to_object(&file.settings)?);
@@ -423,6 +438,14 @@ pub fn apply_services(
             let mut replacement = incoming.clone();
             replacement.permissions = existing.permissions.clone();
             replacement.profile = existing.profile.clone();
+            if moves_site(existing, incoming) {
+                // Grants and a shared sign-in profile belong to the old site: do not let a file
+                // carry them to a different one.
+                replacement
+                    .permissions
+                    .retain(|_, decision| *decision == Decision::Deny);
+                replacement.profile = ProfileRef::Own;
+            }
             *existing = replacement;
             applied.updated.push(incoming.id);
         } else {
@@ -761,5 +784,76 @@ mod tests {
             added.permissions.get(&PermissionKind::Geolocation),
             Some(&Decision::Deny)
         );
+    }
+
+    #[test]
+    fn moving_an_existing_service_to_another_site_resets_its_grants_and_profile() {
+        use crate::config::PermissionKind;
+
+        let mut existing = service("Meet", "https://meet.example/room");
+        existing
+            .permissions
+            .insert(PermissionKind::Camera, Decision::Allow);
+        existing
+            .permissions
+            .insert(PermissionKind::Geolocation, Decision::Deny);
+        existing.profile = ProfileRef::Shared("work".into());
+
+        // Same site, different path: grants and profile stay.
+        let mut same_site = existing.clone();
+        same_site.url = "https://meet.example/other".into();
+        let mut config = config_with(vec![existing.clone()]);
+        let file = PortableConfig {
+            services: vec![same_site],
+            ..PortableConfig::default()
+        };
+        assert!(!preview(&config, &file).unwrap().services[0].resets_trust);
+        apply_services(&mut config, &file, &[existing.id]);
+        assert_eq!(config.services[0].permissions.len(), 2);
+        assert_eq!(
+            config.services[0].profile,
+            ProfileRef::Shared("work".into())
+        );
+
+        // Another host, another port, another scheme or another recipe: reset.
+        for moved_url in [
+            "https://evil.example/",
+            "https://meet.example:8443/",
+            "http://meet.example/",
+        ] {
+            let mut config = config_with(vec![existing.clone()]);
+            let mut moved = existing.clone();
+            moved.url = moved_url.into();
+            let file = PortableConfig {
+                services: vec![moved],
+                ..PortableConfig::default()
+            };
+            assert!(
+                preview(&config, &file).unwrap().services[0].resets_trust,
+                "{moved_url}"
+            );
+            apply_services(&mut config, &file, &[existing.id]);
+            let got = &config.services[0];
+            assert_eq!(got.url, moved_url);
+            assert_eq!(got.profile, ProfileRef::Own, "{moved_url}");
+            assert_eq!(
+                got.permissions.get(&PermissionKind::Camera),
+                None,
+                "{moved_url}"
+            );
+            assert_eq!(
+                got.permissions.get(&PermissionKind::Geolocation),
+                Some(&Decision::Deny)
+            );
+        }
+        let mut config = config_with(vec![existing.clone()]);
+        let mut other_recipe = existing.clone();
+        other_recipe.recipe_id = "slack".into();
+        let file = PortableConfig {
+            services: vec![other_recipe],
+            ..PortableConfig::default()
+        };
+        apply_services(&mut config, &file, &[existing.id]);
+        assert_eq!(config.services[0].profile, ProfileRef::Own);
     }
 }
