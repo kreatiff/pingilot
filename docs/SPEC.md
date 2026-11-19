@@ -243,11 +243,14 @@ pub struct ServiceConfig {
 pub struct Settings {
     pub start_minimized: bool, pub close_to_tray: bool, pub autostart: bool,
     pub theme: Theme,                 // System | Light | Dark
-    pub dnd: Dnd,                     // enabled + optional daily schedule
+    pub dnd: Dnd,                     // enabled + optional daily schedule + hide_badges
     pub suspend_after_min: u32,       // default 5
     pub hibernate_after_min: u32,     // default 60
+    pub battery_saver: BatterySaver,  // Off | On | OnBattery (default Off)
+    pub memory_cap_mb: Option<u32>,   // optional cap in MB; None = off
     pub global_hotkey: Option<String>,// default "Ctrl+Alt+Space"
     pub badge_style: BadgeStyle,      // Count | Dot
+    pub flash_taskbar: bool,          // default true
     pub onepassword: OnePassword,     // enabled, op_path, account_id, submit_after_fill
 }
 ```
@@ -295,7 +298,7 @@ Disabled sits outside this cycle: disabling destroys the webview, and enabling r
 | `Active` | visible, memory target Normal | yes | yes |
 | `Background` | hidden, memory target Low | yes | yes |
 | `Suspended` | hidden, `TrySuspend` succeeded | no | paused until resumed |
-| `Crashed` | renderer process gone | no | none, overlay with Reload |
+| `Crashed` | renderer process gone (child HWND hidden) | no | none, overlay with Reload |
 | `Disabled` | none | no | none, icon greyed |
 
 **Transitions**
@@ -310,7 +313,7 @@ Disabled sits outside this cycle: disabling destroys the webview, and enabling r
 | Suspended | activate | Active | `Resume`, then as Background to Active |
 | Suspended | battery-saver tick | Background, then Suspended | `Resume` for 30 s so badges sync, then `TrySuspend` |
 | Background or Suspended | hibernate timer and policy allows | Unloaded | Close the controller and drop the webview |
-| any loaded state | `ProcessFailed` (renderer exited) | Crashed | Auto-reload after 2 s, at most 3 times in 10 min |
+| any loaded state | `ProcessFailed` (renderer exited) | Crashed | Hide child HWND (`SetVisible(false)` on crash and `(Crashed, Activate)`), auto-reload after 2 s, at most 3 times in 10 min |
 | any | disable | Disabled | Destroy the webview |
 | Disabled | enable | Unloaded | none |
 
@@ -606,7 +609,7 @@ Pingilot's speed advantage comes from leaving Chromium's background throttling o
 
 **Throttling**: pass no flags that disable background timer throttling. Hidden webviews (`IsVisible = false`) report `document.hidden`, so Chromium throttles their timers. After a few minutes hidden, chained timers may run only about once a minute, so a long-hidden service's badge can lag by up to a minute. That's accepted.
 
-**Scheduler tick** (every 30 s, `scheduler.rs`, policy as pure functions in `pingilot-core`)
+**Scheduler tick** (every 30 s, `scheduler.rs`, policy as pure functions in `pingilot-core`; shortened via `--debug-timers` or `PINGILOT_DEBUG_TIMERS=1` for testing)
 
 1. For each Background or Suspended service, compute idle time from `last_active`.
 2. Skip it if `audible`, `capturing_media`, fullscreen, or `KeepAlive`.
@@ -616,7 +619,7 @@ Pingilot's speed advantage comes from leaving Chromium's background throttling o
 **Memory cap** (setting, default off, for example 3 GB)
 
 - Every 60 s, sum the private working set of all WebView2 processes from `GetProcessExtendedInfos` and `GetProcessMemoryInfo`.
-- Over the cap: unload Background services in this order until under it. First notifications-off services, then least recently used. Never the Active service, `KeepAlive`, or anything audible or capturing.
+- Over the cap: unload eligible `Background` services in this order until estimated memory is under the cap. First notifications-off services, then least recently used (`last_active` oldest first). Never `Active`, `Suspended` (already suspended until the hibernate timer fires), `Loading`, `Crashed`, `Unloaded`, `Disabled`, `KeepAlive`, `audible`, `capturing_media`, or `fullscreen` services.
 - Per-service memory is approximate, since renderer processes can be shared. Show it as approximate in diagnostics.
 
 **Blank-page watchdog**: 15 s after `NavigationCompleted`, and every 5 minutes while Background, run `ExecuteScript("document.body ? document.body.childElementCount : -1")`. Two results of 0 or -1 in a row trigger a reload. It never runs on Suspended services.
@@ -633,7 +636,7 @@ Pingilot's speed advantage comes from leaving Chromium's background throttling o
 
 ## UI shell
 
-The Svelte UI webview fills the whole window and sits under the service webviews, which cover the area right of the rail. A modal temporarily hides the active service webview, so the UI can draw full-window dialogs without extra windows.
+The Svelte UI webview fills the whole window and sits under the service webviews, which cover the area right of the rail. Modals, `Crashed` state (`PingilotServiceHost` child `HWND`s remain hidden via `SetVisible(false)` on entry and `(Crashed, Activate)`), and `"Not responding"` prompts hide the active service webview so the UI can draw overlays without `HWND` occlusion; top banners (such as the browser-process-exited banner and 1Password fill bar) shrink the service webview's `top_inset` instead.
 
 **Layout**
 
@@ -770,7 +773,7 @@ Native notification pipeline, JS fallback, rules, do not disturb, permission pro
 
 Scheduler, memory target, suspend, battery-saver duty cycle, unload, watchdog, crash and browser-process recovery, memory cap, resume from sleep, diagnostics, `measure.ps1`.
 
-- [ ] With timers shortened by a debug flag, a notifications-off service suspends and then unloads on schedule.
+- [ ] With timers shortened by a debug flag (`--debug-timers` or `PINGILOT_DEBUG_TIMERS=1`), a notifications-off service suspends and then unloads on schedule.
 - [ ] A service with a live `getUserMedia` track never suspends.
 - [ ] Killing a renderer in Task Manager shows Crashed, then auto-reloads.
 - [ ] Killing the WebView2 browser process recreates the environment and reloads services.
@@ -816,6 +819,8 @@ pub trait WebviewHost {
     fn close(&mut self, id: ServiceId) -> Result<(), HostError>;
 }
 ```
+
+*(The snippet above is an illustrative core summary; `crates/pingilot-core/src/host.rs` is authoritative for the full `WebviewHost` trait, event types, and signatures.)*
 
 `pingilot-win` implements it for real. Tests use a `FakeHost` that records calls, and the scheduler takes an injectable clock.
 
