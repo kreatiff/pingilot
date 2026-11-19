@@ -245,7 +245,11 @@
     const start = dragStart;
     dragStart = null;
     if (!start?.moved) return;
+    // The click that follows a drag must not activate. Some drags end without a
+    // click at all, so the flag also expires on its own instead of eating the
+    // next real click.
     suppressClick = true;
+    setTimeout(() => (suppressClick = false), 0);
     const target = dropIndex;
     dragId = null;
     dropIndex = null;
@@ -511,7 +515,7 @@
           onpointercancel={onServicePointerUp}
         >
           {#if service.iconSvg}
-            <img class="recipe-icon" src={svgDataUrl(service.iconSvg)} alt="" />
+            <img class="recipe-icon" src={svgDataUrl(service.iconSvg)} alt="" draggable="false" />
           {:else}
             <span class="avatar">{initial(service.name)}</span>
           {/if}
@@ -996,8 +1000,13 @@
     width: 24px;
     height: 24px;
     display: block;
+    /* The button must be the pointer target: a draggable <img> starts a native
+       drag, which cancels the pointer events the reorder relies on. */
+    pointer-events: none;
+    -webkit-user-drag: none;
   }
   .avatar {
+    pointer-events: none;
     font-weight: 600;
     font-size: 16px;
   }
