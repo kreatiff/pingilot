@@ -91,16 +91,31 @@ pub fn request_fill(app: &AppHandle, id: ServiceId) {
 /// The user chose a login in the picker.
 pub fn pick(app: &AppHandle, id: ServiceId, item_id: String) {
     let state = app.state::<AppState>();
-    let offered = with_manager(|m| m.pick_was_offered(id, &item_id)).unwrap_or(false);
-    if !offered {
-        return;
-    }
+    let ctx = match with_manager(|m| m.fill_context(&state, id)) {
+        Some(Ok(ctx)) => ctx,
+        Some(Err(refusal)) => return error(app, id, refusal.message()),
+        None => return,
+    };
+    // The picker offered this item for the origin it was opened on, and it must still match the
+    // address the page is on now.
+    let still_matches = with_manager(|m| {
+        m.pick_was_offered(id, &ctx.origin, &item_id)
+            && m.cached_logins(Instant::now()).is_some_and(|logins| {
+                m.matching_logins(&ctx.url, &logins)
+                    .iter()
+                    .any(|login| login.id == item_id)
+            })
+    })
+    .unwrap_or(false);
     with_manager(|m| m.finish_pick(id));
-    match with_manager(|m| m.fill_context(&state, id)) {
-        Some(Ok(ctx)) => start_fill(app, id, ctx, item_id),
-        Some(Err(refusal)) => error(app, id, refusal.message()),
-        None => {}
+    if !still_matches {
+        return error(
+            app,
+            id,
+            "The page changed, so nothing was filled. Try again.",
+        );
     }
+    start_fill(app, id, ctx, item_id);
 }
 
 fn provider(ctx: &FillContext) -> Result<OpCli<SystemRunner>, OpFailure> {
@@ -125,7 +140,13 @@ fn proceed(app: &AppHandle, id: ServiceId, ctx: &FillContext, logins: &[Login]) 
             if let Some(item) = remembered {
                 return start_fill(app, id, ctx.clone(), item);
             }
-            with_manager(|m| m.offer_picks(id, several.iter().map(|l| l.id.clone()).collect()));
+            with_manager(|m| {
+                m.offer_picks(
+                    id,
+                    &ctx.origin,
+                    several.iter().map(|l| l.id.clone()).collect(),
+                );
+            });
             emit(
                 app,
                 id,

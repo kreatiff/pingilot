@@ -469,3 +469,37 @@ export async function onConfigChangedOnDisk(handler: () => void): Promise<Unlist
 export async function onConfigImported(handler: () => void): Promise<UnlistenFn> {
   return listen('config-imported', handler);
 }
+
+// ---- 1Password fill bar ------------------------------------------------------
+
+export interface FillCandidate {
+  id: string;
+  title: string;
+  username: string | null;
+}
+
+/** What the sidebar shows for one service. Never carries secrets. */
+export type FillBarState =
+  | { kind: 'hidden' }
+  | { kind: 'available'; host: string; count: number | null }
+  | { kind: 'waiting' }
+  | { kind: 'pick'; host: string; candidates: FillCandidate[] }
+  | { kind: 'error'; message: string };
+
+export type FillBarEvent = FillBarState & { serviceId: string };
+
+export async function onOnePasswordBar(handler: (event: FillBarEvent) => void): Promise<UnlistenFn> {
+  return listen<FillBarEvent>('onepassword-bar', (event) => handler(event.payload));
+}
+
+export async function onePasswordFill(id: string): Promise<void> {
+  await invoke('onepassword_fill', { id });
+}
+
+export async function onePasswordPick(id: string, itemId: string): Promise<void> {
+  await invoke('onepassword_pick', { id, itemId });
+}
+
+export async function onePasswordDismiss(id: string): Promise<void> {
+  await invoke('onepassword_dismiss', { id });
+}

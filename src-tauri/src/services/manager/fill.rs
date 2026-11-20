@@ -33,8 +33,9 @@ pub struct FillState {
     gate: FillGate,
     cache: MetadataCache,
     forms: HashMap<ServiceId, LoginForm>,
-    /// Item ids offered in the picker, so only one of them can be chosen.
-    picks: HashMap<ServiceId, Vec<String>>,
+    /// What the picker offered: the origin it was matched for and the item ids, so only one of
+    /// those can be chosen, and only while the page is still on that origin.
+    picks: HashMap<ServiceId, (String, Vec<String>)>,
     /// Item ids the user filled with lately, most recent first.
     recent: Vec<String>,
 }
@@ -228,16 +229,19 @@ impl<H: WebviewHost> ServiceManager<H> {
         self.fill.gate.recall(id, now).map(str::to_string)
     }
 
-    pub fn offer_picks(&mut self, id: ServiceId, item_ids: Vec<String>) {
-        self.fill.picks.insert(id, item_ids);
+    pub fn offer_picks(&mut self, id: ServiceId, origin: &str, item_ids: Vec<String>) {
+        self.fill.picks.insert(id, (origin.to_string(), item_ids));
     }
 
-    /// The picker only offered these; anything else the UI sends is refused.
-    pub fn pick_was_offered(&self, id: ServiceId, item_id: &str) -> bool {
+    /// The picker offered this item for `origin`. Anything else the UI sends, or a pick made after
+    /// the page moved to another origin, is refused.
+    pub fn pick_was_offered(&self, id: ServiceId, origin: &str, item_id: &str) -> bool {
         self.fill
             .picks
             .get(&id)
-            .is_some_and(|offered| offered.iter().any(|o| o == item_id))
+            .is_some_and(|(offered_origin, items)| {
+                offered_origin == origin && items.iter().any(|o| o == item_id)
+            })
     }
 
     pub fn finish_pick(&mut self, id: ServiceId) {
@@ -468,11 +472,18 @@ mod tests {
     fn picks_are_limited_to_what_was_offered_and_rate_limited() {
         let mut f = fixture(true);
         let now = Instant::now();
-        f.manager.offer_picks(f.id, vec!["a".into(), "b".into()]);
-        assert!(f.manager.pick_was_offered(f.id, "a"));
-        assert!(!f.manager.pick_was_offered(f.id, "zzz"));
+        let origin = "https://acme.slack.com";
+        f.manager
+            .offer_picks(f.id, origin, vec!["a".into(), "b".into()]);
+        assert!(f.manager.pick_was_offered(f.id, origin, "a"));
+        assert!(!f.manager.pick_was_offered(f.id, origin, "zzz"));
+        assert!(
+            !f.manager
+                .pick_was_offered(f.id, "https://evil.example", "a"),
+            "the page moved to another origin since the picker opened"
+        );
         f.manager.finish_pick(f.id);
-        assert!(!f.manager.pick_was_offered(f.id, "a"));
+        assert!(!f.manager.pick_was_offered(f.id, origin, "a"));
 
         assert!(f.manager.begin_fill(f.id, now));
         assert!(!f.manager.begin_fill(f.id, now + Duration::from_secs(1)));
@@ -504,7 +515,8 @@ mod tests {
             },
             now,
         );
-        f.manager.offer_picks(f.id, vec!["a".into()]);
+        f.manager
+            .offer_picks(f.id, "https://acme.slack.com", vec!["a".into()]);
         assert!(f.manager.begin_fill(f.id, now));
         f.manager.clear_login_form(f.id);
         assert!(
@@ -513,7 +525,10 @@ mod tests {
                 .expect("context")
                 .want_otp
         );
-        assert!(!f.manager.pick_was_offered(f.id, "a"));
+        assert!(
+            !f.manager
+                .pick_was_offered(f.id, "https://acme.slack.com", "a")
+        );
         assert!(!f.manager.begin_fill(f.id, now));
     }
 }

@@ -41,6 +41,11 @@
     setConfigLocation,
     onConfigChangedOnDisk,
     onConfigImported,
+    onOnePasswordBar,
+    onePasswordFill,
+    onePasswordPick,
+    onePasswordDismiss,
+    type FillBarState,
     type ConfigLocation,
     type ImportPreview,
     uiReady,
@@ -85,11 +90,14 @@
   // Height of the browser-exited banner. The service area is shifted down by
   // the same amount (set_top_inset) so the service HWND does not cover it.
   const BANNER_HEIGHT = 40;
+  const FILL_BAR_HEIGHT = 36;
+
 
   let unlisten: UnlistenFn | null = null;
   let unlistenBrowser: UnlistenFn | null = null;
   let unlistenDisk: UnlistenFn | null = null;
   let unlistenImported: UnlistenFn | null = null;
+  let unlistenBar: UnlistenFn | null = null;
   let unlistenM3: UnlistenFn | null = null;
   let unlistenShortcut: UnlistenFn | null = null;
   let unlistenMenu: UnlistenFn | null = null;
@@ -182,6 +190,14 @@
 
   const dragFrom = $derived(services.findIndex((s) => s.id === dragId));
   const activeService = $derived(services.find((s) => s.active) ?? services[0] ?? null);
+
+  // 1Password fill bar, one state per service; only the visible service's is shown.
+  let fillBars = $state<Record<string, FillBarState>>({});
+  const activeBar = $derived(activeService ? (fillBars[activeService.id] ?? null) : null);
+  const barVisible = $derived(
+    activeBar !== null && activeBar.kind !== 'hidden' && activeBar.kind !== 'pick',
+  );
+  const pickerBar = $derived(activeBar !== null && activeBar.kind === 'pick' ? activeBar : null);
   const currentPrompt = $derived(permissionPrompts[0] ?? null);
   // A Crashed service has its HWND hidden by Rust, so the overlay is drawn
   // straight into this webview; "Not responding" is a modal (the page is live).
@@ -196,6 +212,7 @@
       unresponsiveService !== null ||
       removeTarget !== null ||
       importPreview !== null ||
+      pickerBar !== null ||
       showSwitcher ||
       showSettings ||
       showDiagnostics;
@@ -261,6 +278,10 @@
       await syncBannerInset();
     });
     unlistenImported = await onConfigImported(refresh);
+    unlistenBar = await onOnePasswordBar(async (event) => {
+      const { serviceId, ...state } = event;
+      await setFillBar(serviceId, state as FillBarState);
+    });
     unlistenBrowser = await onBrowserProcessExited(async () => {
       browserExitedBanner = true;
       await syncBannerInset();
@@ -288,6 +309,7 @@
     unlistenBrowser?.();
     unlistenDisk?.();
     unlistenImported?.();
+    unlistenBar?.();
   });
 
   // Escape closes the dialogs that are safe to dismiss. A permission request
@@ -558,7 +580,37 @@
   }
 
   async function syncBannerInset() {
-    await setTopInset(browserExitedBanner || diskChangeBanner ? BANNER_HEIGHT : 0);
+    const banner = browserExitedBanner || diskChangeBanner ? BANNER_HEIGHT : 0;
+    await setTopInset(banner + (barVisible ? FILL_BAR_HEIGHT : 0));
+  }
+
+  // The strip shrinks the service area like a banner does, so the page is not covered.
+  $effect(() => {
+    void barVisible;
+    void syncBannerInset();
+  });
+
+  async function setFillBar(id: string, state: FillBarState) {
+    fillBars = { ...fillBars, [id]: state };
+    await syncModalState();
+  }
+
+  async function onFillBarFill() {
+    if (!activeService) return;
+    await onePasswordFill(activeService.id);
+  }
+
+  async function onFillBarDismiss() {
+    if (!activeService) return;
+    await setFillBar(activeService.id, { kind: 'hidden' });
+    await onePasswordDismiss(activeService.id);
+  }
+
+  async function onPickLogin(itemId: string) {
+    if (!activeService) return;
+    const id = activeService.id;
+    await setFillBar(id, { kind: 'waiting' });
+    await onePasswordPick(id, itemId);
   }
 
   async function dismissBrowserBanner() {
@@ -956,6 +1008,35 @@
     </div>
   {/if}
 
+  {#if barVisible && activeBar}
+    <div
+      class="fillbar"
+      role="status"
+      data-testid="fill-bar"
+      style:top="{browserExitedBanner || diskChangeBanner ? BANNER_HEIGHT : 0}px"
+      style:height="{FILL_BAR_HEIGHT}px"
+    >
+      {#if activeBar.kind === 'available'}
+        <span>
+          1Password: {activeBar.count === null
+            ? 'login'
+            : `${activeBar.count} login${activeBar.count === 1 ? '' : 's'}`} for {activeBar.host}
+        </span>
+        <span class="banner-actions">
+          <button type="button" class="primary" data-testid="fill-bar-fill" onclick={onFillBarFill}>
+            Fill
+          </button>
+          <button type="button" aria-label="Hide" onclick={onFillBarDismiss}>&times;</button>
+        </span>
+      {:else if activeBar.kind === 'waiting'}
+        <span data-testid="fill-bar-waiting">Waiting for 1Password...</span>
+      {:else if activeBar.kind === 'error'}
+        <span data-testid="fill-bar-error">{activeBar.message}</span>
+        <button type="button" aria-label="Hide" onclick={onFillBarDismiss}>&times;</button>
+      {/if}
+    </div>
+  {/if}
+
   {#if diskChangeBanner && !browserExitedBanner}
     <div
       class="banner"
@@ -1085,6 +1166,28 @@
           Import
         </button>
       </div>
+    </div>
+  {:else if pickerBar}
+    <div class="add-dialog switcher" role="dialog" aria-label="Choose a login" data-testid="login-picker">
+      <div class="dialog-header">
+        <h2>Which login for {pickerBar.host}?</h2>
+        <button type="button" class="ghost" onclick={onFillBarDismiss}>Cancel</button>
+      </div>
+      <ul class="switcher-list" role="listbox" aria-label="Logins">
+        {#each pickerBar.candidates as candidate (candidate.id)}
+          <li role="option" aria-selected="false">
+            <button
+              type="button"
+              class="switcher-row"
+              data-testid="login-picker-row"
+              onclick={() => onPickLogin(candidate.id)}
+            >
+              <span class="switcher-name">{candidate.title}</span>
+              <span class="switcher-unread">{candidate.username ?? ''}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
     </div>
   {:else if removeTarget}
     <div class="add-dialog" role="alertdialog" aria-label="Remove service" data-testid="remove-dialog">
@@ -2280,6 +2383,7 @@
     background: var(--hover);
   }
   .add-dialog button.primary,
+  .fillbar button.primary,
   .empty button.primary {
     background: var(--accent);
     border-color: var(--accent);
@@ -2492,6 +2596,24 @@
   .switcher-unread {
     font-size: 12px;
     color: var(--muted);
+  }
+  .fillbar {
+    position: absolute;
+    left: var(--rail-width);
+    right: 0;
+    z-index: 4;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 16px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .fillbar button {
+    padding: 3px 10px;
   }
   .banner-actions {
     display: flex;
