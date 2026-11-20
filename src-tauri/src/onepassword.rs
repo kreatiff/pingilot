@@ -54,7 +54,7 @@ pub fn discover(
     on_path.chain(winget).find(|candidate| exists(candidate))
 }
 
-fn discover_here(configured: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn discover_here(configured: Option<&Path>) -> Option<PathBuf> {
     let path_var = std::env::var("PATH").unwrap_or_default();
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     discover(configured, &path_var, local.as_deref(), |p| p.is_file())

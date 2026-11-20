@@ -456,6 +456,64 @@ pub async fn wait_unresponsive_service(app: AppHandle, id: ServiceId) -> Result<
     }
 }
 
+/// The bar's Fill button: same as pressing Ctrl+\ on that service.
+#[tauri::command]
+pub async fn onepassword_fill(app: AppHandle, id: ServiceId) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let on_main = app.clone();
+        app.run_on_main_thread(move || {
+            crate::services::manager::runtime::onepassword_fill(&on_main, id)
+        })
+        .map_err(|err| err.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id);
+        Ok(())
+    }
+}
+
+/// A login chosen in the picker. The id must be one the picker offered.
+#[tauri::command]
+pub async fn onepassword_pick(
+    app: AppHandle,
+    id: ServiceId,
+    item_id: String,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let on_main = app.clone();
+        app.run_on_main_thread(move || {
+            crate::services::manager::runtime::onepassword_pick(&on_main, id, item_id);
+        })
+        .map_err(|err| err.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id, item_id);
+        Ok(())
+    }
+}
+
+/// The bar's close button (or cancelling the picker).
+#[tauri::command]
+pub async fn onepassword_dismiss(app: AppHandle, id: ServiceId) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let on_main = app.clone();
+        app.run_on_main_thread(move || {
+            crate::services::manager::runtime::onepassword_dismiss(&on_main, id)
+        })
+        .map_err(|err| err.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id);
+        Ok(())
+    }
+}
+
 /// Reserve space at the top of the service area for a sidebar banner, so the
 /// service child `HWND` does not cover it.
 #[tauri::command]

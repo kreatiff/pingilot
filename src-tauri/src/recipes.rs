@@ -13,7 +13,7 @@ use pingilot_core::recipe::{RecipeManifest, validate_webview_js};
 use serde::Serialize;
 
 use crate::bridge::{
-    BRIDGE_JS, FERDIUM_SHIM_JS, MEDIA_JS, NOTIFICATION_SHIM_JS, RECIPE_WRAPPER_JS,
+    BRIDGE_JS, FERDIUM_SHIM_JS, LOGIN_DETECT_JS, MEDIA_JS, NOTIFICATION_SHIM_JS, RECIPE_WRAPPER_JS,
 };
 
 macro_rules! bundled_recipe {
@@ -187,6 +187,7 @@ struct RecipeSettings<'a> {
 pub fn assemble_init_scripts(
     recipe: Option<&LoadedRecipe>,
     service: &ServiceConfig,
+    login_detect: bool,
 ) -> Vec<String> {
     let mut scripts = Vec::new();
 
@@ -199,6 +200,9 @@ pub fn assemble_init_scripts(
     scripts.push(FERDIUM_SHIM_JS.to_string());
     scripts.push(MEDIA_JS.to_string());
     scripts.push(NOTIFICATION_SHIM_JS.to_string());
+    if login_detect {
+        scripts.push(LOGIN_DETECT_JS.to_string());
+    }
 
     if let Some(recipe) = recipe {
         if recipe.assets.contains_key("service.css") {
@@ -345,7 +349,7 @@ mod tests {
         svc.custom_css = Some("h1 { color: red; }".into());
         svc.custom_js = Some("window.__after = 1;".into());
 
-        let scripts = assemble_init_scripts(Some(slack), &svc);
+        let scripts = assemble_init_scripts(Some(slack), &svc, false);
         assert_eq!(scripts.len(), 7);
         assert!(scripts[0].contains("window.__pingilotAssets"));
         assert!(scripts[0].contains("window.__pingilot"));

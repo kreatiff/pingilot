@@ -517,6 +517,19 @@ impl WebviewHost for Host {
         }
     }
 
+    fn current_url(&self, id: ServiceId) -> Option<String> {
+        let services = self.services.borrow();
+        let controller = services.get(&id)?.controller.as_ref()?;
+        // SAFETY: `controller` is live and this runs on the UI thread; `take_pwstr` frees the
+        // CoTaskMem string WebView2 returns.
+        unsafe {
+            let webview = controller.CoreWebView2().ok()?;
+            let mut raw = windows::core::PWSTR::null();
+            webview.Source(&mut raw).ok()?;
+            Some(take_pwstr(raw))
+        }
+    }
+
     fn execute_script(&mut self, id: ServiceId, js: &str) -> Result<(), HostError> {
         let services = self.services.borrow();
         let entry = services.get(&id).ok_or(HostError::NotFound)?;

@@ -35,6 +35,7 @@ use crate::notify::{
 use crate::state::{AppState, PendingPermissionPrompt};
 
 pub mod edit;
+pub mod fill;
 pub mod resource;
 pub mod shortcuts;
 
@@ -51,6 +52,7 @@ pub struct ServiceManager<H: WebviewHost> {
     pending_prompts: Vec<PendingPermissionPrompt>,
     pending_taskbar_flashes: u32,
     res: resource::ResourceState,
+    fill: fill::FillState,
     /// Logical px reserved at the top of the service area for a UI banner.
     top_inset: f64,
 }
@@ -70,6 +72,7 @@ impl<H: WebviewHost> ServiceManager<H> {
             pending_prompts: Vec::new(),
             pending_taskbar_flashes: 0,
             res: resource::ResourceState::default(),
+            fill: fill::FillState::default(),
             top_inset: 0.0,
         }
     }
@@ -224,6 +227,7 @@ impl<H: WebviewHost> ServiceManager<H> {
             HostEvent::NavigationCompleted => {
                 let now = Instant::now();
                 state.mark_navigated(id, now);
+                self.clear_login_form(id);
                 self.schedule_post_nav_probe(id, now);
                 let ev = lifecycle::Event::NavigationCompleted {
                     selected: self.active == Some(id),
@@ -277,6 +281,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                         }
                         BridgeEffect::BadgesChanged
                         | BridgeEffect::TitleChanged
+                        | BridgeEffect::LoginForm { .. }
                         | BridgeEffect::ScheduleBadgeFlush { .. } => {}
                     }
                 }
@@ -627,7 +632,11 @@ impl<H: WebviewHost> ServiceManager<H> {
             url: service.url.clone(),
             profile_name: service.profile_name(),
             user_agent: crate::recipes::effective_user_agent(recipe, service),
-            init_scripts: crate::recipes::assemble_init_scripts(recipe, service),
+            init_scripts: crate::recipes::assemble_init_scripts(
+                recipe,
+                service,
+                config.settings.onepassword.enabled && service.autofill,
+            ),
             zoom: service.zoom,
             visible,
             bounds: self.service_bounds(),
@@ -696,6 +705,8 @@ pub mod runtime {
 
     use super::ServiceManager;
     use crate::state::{AppState, PendingPermissionPrompt};
+
+    pub mod fill_flow;
 
     #[derive(Clone, Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -781,6 +792,7 @@ pub mod runtime {
                     | HostEvent::ProcessFailed { .. }
                     | HostEvent::AudibleChanged { .. }
             );
+            let navigated = matches!(event, HostEvent::NavigationCompleted);
             let focused = app_handle
                 .get_webview_window(crate::app::MAIN_WINDOW)
                 .and_then(|w| w.is_focused().ok())
@@ -797,9 +809,15 @@ pub mod runtime {
             if is_state_event || has_media_change {
                 let _ = app_handle.emit("service-state-changed", id);
             }
+            if navigated {
+                fill_flow::on_navigated(&app_handle, id);
+            }
             let mut sync_badges = false;
             for fx in effects {
                 match fx {
+                    crate::bridge::BridgeEffect::LoginForm { password, otp } => {
+                        fill_flow::on_login_form(&app_handle, id, password, otp);
+                    }
                     crate::bridge::BridgeEffect::BadgesChanged
                     | crate::bridge::BridgeEffect::TitleChanged => {
                         sync_badges = true;
@@ -912,8 +930,24 @@ pub mod runtime {
                 let dnd: crate::ui_api::DndDto = state.read_config().settings.dnd.into();
                 let _ = app_handle.emit("dnd-changed", dnd);
             }
+            Some(UiShortcut::FillLogin(id)) => fill_flow::request_fill(app_handle, id),
             None => {}
         }
+    }
+
+    /// 1Password: the bar's Fill button.
+    pub fn onepassword_fill(app_handle: &AppHandle, id: ServiceId) {
+        fill_flow::request_fill(app_handle, id);
+    }
+
+    /// 1Password: a login chosen in the picker.
+    pub fn onepassword_pick(app_handle: &AppHandle, id: ServiceId, item_id: String) {
+        fill_flow::pick(app_handle, id, item_id);
+    }
+
+    /// 1Password: the bar's close button.
+    pub fn onepassword_dismiss(app_handle: &AppHandle, id: ServiceId) {
+        fill_flow::dismiss(app_handle, id);
     }
 
     /// Enable or disable a service from the UI.

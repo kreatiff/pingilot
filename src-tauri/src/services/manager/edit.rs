@@ -117,6 +117,7 @@ impl<H: WebviewHost> ServiceManager<H> {
         self.drive(state, id, lifecycle::Event::Disable, on_event);
         self.bridge.reset(id);
         self.res.forget(id);
+        self.forget_fill(id);
         state.write_config(|config| workspace::delete_service(config, id));
         state.forget_runtime(id);
         Ok(())

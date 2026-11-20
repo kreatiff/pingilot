@@ -21,8 +21,9 @@ pub const FERDIUM_SHIM_JS: &str = include_str!("../inject/ferdium-shim.js");
 pub const RECIPE_WRAPPER_JS: &str = include_str!("../inject/recipe-wrapper.js");
 pub const MEDIA_JS: &str = include_str!("../inject/media.js");
 pub const NOTIFICATION_SHIM_JS: &str = include_str!("../inject/notification-shim.js");
-#[allow(dead_code)] // wired up in M6
 pub const LOGIN_DETECT_JS: &str = include_str!("../inject/login-detect.js");
+/// 1Password fill: one function expression, called by Rust with the payload.
+pub const FILL_JS: &str = include_str!("../inject/fill.js");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeEffect {
@@ -38,6 +39,11 @@ pub enum BridgeEffect {
         body: String,
         tag: Option<String>,
         silent: bool,
+    },
+    /// A visible password or one-time-code field appeared or went away.
+    LoginForm {
+        password: bool,
+        otp: bool,
     },
 }
 
@@ -157,8 +163,8 @@ impl BridgeTracker {
                     silent,
                 });
             }
-            PageMessage::LoginForm { .. } => {
-                tracing::debug!(?id, "bridge: deferred message");
+            PageMessage::LoginForm { password, otp } => {
+                effects.push(BridgeEffect::LoginForm { password, otp });
             }
         }
         effects

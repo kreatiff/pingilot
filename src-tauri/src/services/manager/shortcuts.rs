@@ -24,6 +24,8 @@ pub enum UiShortcut {
     Activated(ServiceId),
     /// Do Not Disturb was toggled: re-read it.
     DndToggled,
+    /// `Ctrl+\`: fill the login of the active service from 1Password.
+    FillLogin(ServiceId),
 }
 
 impl<H: WebviewHost> ServiceManager<H> {
@@ -104,8 +106,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                 }
                 None
             }
-            // Reserved by the table; the 1Password fill action arrives with its own milestone.
-            Shortcut::FillOnePassword => None,
+            Shortcut::FillOnePassword => self.active_with_webview(state).map(UiShortcut::FillLogin),
         }
     }
 
@@ -344,7 +345,10 @@ mod tests {
             run(&mut f, Shortcut::OpenSettings),
             Some(UiShortcut::OpenSettings)
         );
-        assert_eq!(run(&mut f, Shortcut::FillOnePassword), None);
+        assert_eq!(
+            run(&mut f, Shortcut::FillOnePassword),
+            Some(UiShortcut::FillLogin(f.ids[0]))
+        );
     }
 
     #[test]

@@ -179,6 +179,11 @@ pub trait WebviewHost {
     fn navigate(&mut self, _id: ServiceId, _url: &str) -> Result<(), HostError> {
         Ok(())
     }
+    /// The address the service's top-level page is on right now (`ICoreWebView2::Source`), read
+    /// from the browser, never from anything the page says. `None` when there is no live page.
+    fn current_url(&self, _id: ServiceId) -> Option<String> {
+        None
+    }
     fn execute_script(&mut self, id: ServiceId, js: &str) -> Result<(), HostError>;
     fn close(&mut self, id: ServiceId) -> Result<(), HostError>;
     fn resolve_permission(
@@ -284,6 +289,8 @@ mod fake {
         pub on_battery: bool,
         pub memory_snapshot: ProcessMemorySnapshot,
         pub recreate_succeeds: bool,
+        /// What `current_url` answers, per service (tests set it).
+        pub urls: BTreeMap<ServiceId, String>,
         next_script_token: u64,
         sinks: BTreeMap<ServiceId, HostEventSink>,
         global_sink: Option<GlobalEventSink>,
@@ -312,6 +319,7 @@ mod fake {
                 on_battery: false,
                 memory_snapshot: ProcessMemorySnapshot::default(),
                 recreate_succeeds: true,
+                urls: BTreeMap::new(),
                 next_script_token: 1,
                 sinks: BTreeMap::new(),
                 global_sink: None,
@@ -412,6 +420,12 @@ mod fake {
             self.require(id)?;
             self.calls.push(HostCall::Navigate(id, url.to_string()));
             Ok(())
+        }
+        fn current_url(&self, id: ServiceId) -> Option<String> {
+            self.live
+                .contains(&id)
+                .then(|| self.urls.get(&id).cloned())
+                .flatten()
         }
         fn open_devtools(&mut self, id: ServiceId) -> Result<(), HostError> {
             self.require(id)?;
