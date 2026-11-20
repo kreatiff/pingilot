@@ -1630,6 +1630,24 @@
             <label class="checkbox-row">
               <input
                 type="checkbox"
+                bind:checked={settings.hardware_acceleration}
+                onchange={saveSettings}
+                data-testid="hardware-acceleration"
+              />
+              <span>Use hardware acceleration (restart Pingilot to apply)</span>
+            </label>
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                bind:checked={settings.media_keys}
+                onchange={saveSettings}
+                data-testid="media-keys"
+              />
+              <span>Let sites use the keyboard media keys (restart Pingilot to apply)</span>
+            </label>
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
                 bind:checked={settings.show_in_taskbar}
                 onchange={saveSettings}
                 data-testid="show-in-taskbar"

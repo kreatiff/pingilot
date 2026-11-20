@@ -306,6 +306,28 @@ pub struct Settings {
     /// Append the active service's name to the window title.
     pub window_title_follows_service: bool,
     pub downloads: Downloads,
+    /// `false` passes `--disable-gpu`. Read once at launch (needs a restart).
+    pub hardware_acceleration: bool,
+    /// `false` stops sites from taking over the keyboard media keys. Read at launch.
+    pub media_keys: bool,
+}
+
+impl Settings {
+    /// Browser arguments for the shared WebView2 environment. Setting any argument replaces
+    /// wry's defaults, so they are repeated here: the three disabled features wry always sets,
+    /// and autoplay, which Tauri enables by default.
+    pub fn browser_arguments(&self) -> String {
+        let mut disabled = String::from("msWebOOUI,msPdfOOUI,msSmartScreenProtection");
+        if !self.media_keys {
+            disabled.push_str(",HardwareMediaKeyHandling");
+        }
+        let mut args =
+            format!("--disable-features={disabled} --autoplay-policy=no-user-gesture-required");
+        if !self.hardware_acceleration {
+            args.push_str(" --disable-gpu");
+        }
+        args
+    }
 }
 
 impl Default for Settings {
@@ -331,6 +353,8 @@ impl Default for Settings {
             show_in_taskbar: true,
             window_title_follows_service: false,
             downloads: Downloads::default(),
+            hardware_acceleration: true,
+            media_keys: true,
         }
     }
 }
@@ -628,6 +652,23 @@ mod tests {
         config.services.push(slack);
         config.workspaces.push(ws);
         config
+    }
+
+    #[test]
+    fn browser_arguments_keep_wry_defaults_and_add_toggles() {
+        let mut s = Settings::default();
+        let base = s.browser_arguments();
+        assert!(base.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection "));
+        assert!(base.contains("--autoplay-policy=no-user-gesture-required"));
+        assert!(!base.contains("--disable-gpu") && !base.contains("HardwareMediaKeyHandling"));
+
+        s.hardware_acceleration = false;
+        s.media_keys = false;
+        let off = s.browser_arguments();
+        assert!(off.ends_with(" --disable-gpu"));
+        // One --disable-features flag only: a second one would override the first.
+        assert_eq!(off.matches("--disable-features").count(), 1);
+        assert!(off.contains(",HardwareMediaKeyHandling "));
     }
 
     #[test]

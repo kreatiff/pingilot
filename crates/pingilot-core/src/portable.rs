@@ -51,6 +51,8 @@ const MACHINE_KEYS: &[(&str, &str)] = &[
     ("memory_cap_mb", "Memory limit (MB)"),
     ("show_in_taskbar", "Show in taskbar"),
     ("downloads", "Downloads"),
+    ("hardware_acceleration", "Hardware acceleration"),
+    ("media_keys", "Media keys"),
 ];
 /// Never exported or imported: a runtime toggle and a local `op` path/account.
 const EXCLUDED_KEYS: &[&str] = &["dnd", "onepassword"];

@@ -378,6 +378,8 @@ export interface AppSettings {
   show_in_taskbar: boolean;
   window_title_follows_service: boolean;
   downloads: DownloadsSetting;
+  hardware_acceleration: boolean;
+  media_keys: boolean;
 }
 
 export interface OnePasswordSettings {

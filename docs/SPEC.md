@@ -259,6 +259,8 @@ pub struct Settings {
     pub always_on_top: bool,          // default false
     pub show_in_taskbar: bool,        // false = tray only, default true
     pub window_title_follows_service: bool, // default false
+    pub hardware_acceleration: bool,  // false = --disable-gpu, machine-specific, needs restart, default true
+    pub media_keys: bool,             // false = disable HardwareMediaKeyHandling, machine-specific, needs restart, default true
     pub downloads: Downloads,         // dir: Option<PathBuf> (None = ask), open_folder_on_finish, open_file_on_finish
 }
 ```
@@ -919,7 +921,7 @@ The name is settled: Pingilot. Confirm the identifier before the first installer
 | Remote recipe catalog and updates | None. Manual import only | v2 |
 | Other password managers | 1Password only. Bitwarden CLI next, behind CredentialProvider | v1.1 |
 | Spell checker | Decided in `docs/decisions/0003-spellcheck.md`: WebView2 checks one language (the Windows display language) and has no API to choose or switch it, so Settings has no control. Optional later: an on/off setting through a `spellcheck="false"` init script | Only if asked |
-| Hardware acceleration and media keys toggles | Browser arguments on the Tauri window builder, applied at launch (relaunch needed). Machine-specific settings | M5.1-D |
+| Hardware acceleration and media keys toggles | Built (M5.1-D): `Settings::browser_arguments()` is passed to the sidebar webview, which creates the shared environment; wry's own defaults are repeated because any argument replaces them. Relaunch needed | M5.1 |
 | Global proxy | None. WebView2 shares one environment, so it can only be global, never per service | v1.1 |
 | Density, rail position, address bar | Not planned | Only if wanted |
 

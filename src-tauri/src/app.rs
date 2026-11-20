@@ -84,8 +84,16 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     let size = window
         .inner_size()?
         .to_logical::<f64>(window.scale_factor()?);
-    let sidebar =
-        WebviewBuilder::new(SIDEBAR_WEBVIEW, WebviewUrl::App("index.html".into())).auto_resize();
+    // The sidebar creates the shared WebView2 environment, so its browser arguments apply to
+    // every service profile. They are read once here: changing them needs a restart.
+    let browser_args = app
+        .state::<AppState>()
+        .read_config()
+        .settings
+        .browser_arguments();
+    let sidebar = WebviewBuilder::new(SIDEBAR_WEBVIEW, WebviewUrl::App("index.html".into()))
+        .additional_browser_args(&browser_args)
+        .auto_resize();
     let sidebar = window.add_child(sidebar, LogicalPosition::new(0.0, 0.0), size)?;
 
     #[cfg(windows)]
