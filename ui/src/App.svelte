@@ -93,7 +93,7 @@
   // Height of the browser-exited banner. The service area is shifted down by
   // the same amount (set_top_inset) so the service HWND does not cover it.
   const BANNER_HEIGHT = 40;
-  const FILL_BAR_HEIGHT = 36;
+  const FILL_BAR_HEIGHT = 40;
 
 
   let unlisten: UnlistenFn | null = null;
@@ -1066,22 +1066,40 @@
       style:height="{FILL_BAR_HEIGHT}px"
     >
       {#if activeBar.kind === 'available'}
-        <span>
-          1Password: {activeBar.count === null
-            ? 'login'
-            : `${activeBar.count} login${activeBar.count === 1 ? '' : 's'}`} for {activeBar.host}
+        <span class="fillbar-lead">
+          <span class="fillbar-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4" /><path d="M10.8 12.2 20 3m-4 4 3 3m-5-1 2 2" /></svg>
+          </span>
+          <span class="fillbar-text">
+            <strong>{activeBar.host}</strong>
+            <span class="fillbar-count">
+              {activeBar.count === null
+                ? 'saved login'
+                : `${activeBar.count} saved login${activeBar.count === 1 ? '' : 's'}`}
+            </span>
+          </span>
         </span>
         <span class="banner-actions">
           <button type="button" class="primary" data-testid="fill-bar-fill" onclick={onFillBarFill}>
-            Fill
+            Fill <kbd>Ctrl+\</kbd>
           </button>
-          <button type="button" aria-label="Hide" onclick={onFillBarDismiss}>&times;</button>
+          <button type="button" class="fillbar-close" aria-label="Hide" onclick={onFillBarDismiss}>
+            &times;
+          </button>
         </span>
       {:else if activeBar.kind === 'waiting'}
-        <span data-testid="fill-bar-waiting">Waiting for 1Password...</span>
+        <span class="fillbar-lead" data-testid="fill-bar-waiting">
+          <span class="fillbar-spinner" aria-hidden="true"></span>
+          <span>Waiting for 1Password&hellip;</span>
+        </span>
       {:else if activeBar.kind === 'error'}
-        <span data-testid="fill-bar-error">{activeBar.message}</span>
-        <button type="button" aria-label="Hide" onclick={onFillBarDismiss}>&times;</button>
+        <span class="fillbar-lead" data-testid="fill-bar-error">
+          <span class="fillbar-icon error" aria-hidden="true">!</span>
+          <span>{activeBar.message}</span>
+        </span>
+        <button type="button" class="fillbar-close" aria-label="Hide" onclick={onFillBarDismiss}>
+          &times;
+        </button>
       {/if}
     </div>
   {/if}
@@ -2734,13 +2752,99 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 0 16px;
-    background: var(--bg);
+    padding: 0 12px 0 0;
+    background: linear-gradient(90deg, var(--accent-soft), transparent 60%), var(--bg);
     border-bottom: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
     font-size: 13px;
   }
+  .fillbar-lead {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding-left: 12px;
+  }
+  .fillbar-text {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+  .fillbar-text strong {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fillbar-count {
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .fillbar-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 700;
+  }
+  .fillbar-icon.error {
+    background: #d64545;
+    color: #fff;
+  }
+  .fillbar-spinner {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 2px solid var(--accent-soft);
+    border-top-color: var(--accent-strong);
+    animation: fillbar-spin 0.8s linear infinite;
+  }
+  @keyframes fillbar-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .fillbar-spinner {
+      animation-duration: 3s;
+    }
+  }
   .fillbar button {
-    padding: 3px 10px;
+    padding: 4px 12px;
+    border-radius: 7px;
+  }
+  .fillbar button.primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+  }
+  .fillbar kbd {
+    font: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.12);
+  }
+  .fillbar .fillbar-close {
+    background: transparent;
+    border-color: transparent;
+    color: var(--muted);
+    font-size: 18px;
+    line-height: 1;
+    padding: 2px 8px;
+  }
+  .fillbar .fillbar-close:hover {
+    background: var(--accent-soft);
+    color: inherit;
   }
   .banner-actions {
     display: flex;
