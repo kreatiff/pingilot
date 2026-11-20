@@ -918,7 +918,7 @@ The name is settled: Pingilot. Confirm the identifier before the first installer
 | macOS and Linux | Not in v1. Keep the `Platform` trait clean | v2 |
 | Remote recipe catalog and updates | None. Manual import only | v2 |
 | Other password managers | 1Password only. Bitwarden CLI next, behind CredentialProvider | v1.1 |
-| Spell checker | Whatever WebView2 does by default. Spike first: find the API (profile or browser argument) and its languages, record it in `docs/decisions/0003-spellcheck.md` | M5.1 |
+| Spell checker | Decided in `docs/decisions/0003-spellcheck.md`: WebView2 checks one language (the Windows display language) and has no API to choose or switch it, so Settings has no control. Optional later: an on/off setting through a `spellcheck="false"` init script | Only if asked |
 | Hardware acceleration and media keys toggles | Browser arguments on the Tauri window builder, applied at launch (relaunch needed). Machine-specific settings | M5.1-D |
 | Global proxy | None. WebView2 shares one environment, so it can only be global, never per service | v1.1 |
 | Density, rail position, address bar | Not planned | Only if wanted |

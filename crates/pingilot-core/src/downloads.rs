@@ -61,14 +61,17 @@ pub fn target_path(dir: &Path, suggested: &str, exists: &dyn Fn(&Path) -> bool) 
         .unwrap_or(first)
 }
 
-/// File types it is fine to open automatically: documents, images, audio, video, archives.
+/// File types it is fine to open automatically: PDF, plain text, modern Office files, raster
+/// images, audio, video and archives.
 /// Anything that can run code (`.exe`, `.js`, `.lnk`, `.ps1`, `.msi`, ...) is never opened,
 /// and neither is an unknown type, because a page chooses the file name.
 pub fn safe_to_open(file_name: &str) -> bool {
+    // No `svg` (can carry script), no legacy `doc`/`xls`/`ppt`/`rtf` and no OpenDocument files
+    // (macro-capable): those are never opened automatically.
     const ALLOWED: &[&str] = &[
-        "pdf", "txt", "csv", "rtf", "md", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt",
-        "ods", "odp", "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "mp3", "wav",
-        "ogg", "flac", "m4a", "mp4", "mkv", "webm", "mov", "avi", "zip", "7z",
+        "pdf", "txt", "csv", "md", "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "gif", "webp",
+        "bmp", "ico", "mp3", "wav", "ogg", "flac", "m4a", "mp4", "mkv", "webm", "mov", "avi",
+        "zip", "7z",
     ];
     let name = sanitize_file_name(file_name);
     let (_, ext) = split_extension(&name);
@@ -129,6 +132,12 @@ mod tests {
             "link.lnk",
             "invoice.pdf.exe",
             "page.html",
+            "image.svg",
+            "old.doc",
+            "old.xls",
+            "old.ppt",
+            "memo.rtf",
+            "sheet.odt",
             "noext",
             "a.pdf ",
             "weird.",
