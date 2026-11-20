@@ -24,7 +24,7 @@ use crate::state::AppState;
 /// The first call may wait for the user to approve with Windows Hello.
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Calls that never prompt (`--version`, `account list`).
-const QUICK_TIMEOUT: Duration = Duration::from_secs(10);
+const QUICK_TIMEOUT: Duration = Duration::from_secs(20);
 
 // ---------------------------------------------------------------------------
 // Discovery
