@@ -32,6 +32,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 pingilot-core.workspace = true
 url.workspace = true
+zeroize.workspace = true
 tiny-skia.workspace = true
 ab_glyph.workspace = true
 

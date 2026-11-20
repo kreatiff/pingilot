@@ -422,6 +422,119 @@ impl MetadataCache {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The `op` command line
+// ---------------------------------------------------------------------------
+
+/// Where logins come from. `op` is the only implementation for now; the Bitwarden CLI can be
+/// added behind this later. Failures are classes, never the tool's own text.
+pub trait CredentialProvider {
+    /// Every Login item's metadata (no secrets). Callers cache it for [`METADATA_TTL`].
+    fn list_logins(&self) -> Result<Vec<Login>, OpFailure>;
+    /// Username and password of one item.
+    fn get_login(&self, item_id: &str) -> Result<Credentials, OpFailure>;
+    /// The current one-time code of one item.
+    fn get_otp(&self, item_id: &str) -> Result<Zeroizing<String>, OpFailure>;
+}
+
+/// `op` 2.x is required (the JSON shapes and flags are not stable across majors).
+pub const OP_MAJOR: u32 = 2;
+
+fn with_account(mut args: Vec<String>, account: Option<&str>) -> Vec<String> {
+    if let Some(account) = account.filter(|a| !a.is_empty()) {
+        args.push("--account".into());
+        args.push(account.into());
+    }
+    args
+}
+
+fn owned(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_string()).collect()
+}
+
+pub fn args_version() -> Vec<String> {
+    owned(&["--version"])
+}
+
+pub fn args_account_list() -> Vec<String> {
+    owned(&["account", "list", "--format", "json"])
+}
+
+pub fn args_item_list(account: Option<&str>) -> Vec<String> {
+    with_account(
+        owned(&["item", "list", "--categories", "Login", "--format", "json"]),
+        account,
+    )
+}
+
+/// Username and password in one call. A one-time code cannot be combined with `--fields`, so it
+/// has its own call ([`args_item_otp`]).
+pub fn args_item_fields(item_id: &str, account: Option<&str>) -> Vec<String> {
+    let mut args = owned(&["item", "get"]);
+    args.push(item_id.into());
+    args.extend(owned(&[
+        "--fields",
+        "label=username,label=password",
+        "--reveal",
+        "--format",
+        "json",
+    ]));
+    with_account(args, account)
+}
+
+pub fn args_item_otp(item_id: &str, account: Option<&str>) -> Vec<String> {
+    let mut args = owned(&["item", "get"]);
+    args.push(item_id.into());
+    args.push("--otp".into());
+    with_account(args, account)
+}
+
+/// `(major, minor, patch)` from `op --version` output such as `2.30.0`.
+pub fn parse_op_version(stdout: &str) -> Option<(u32, u32, u32)> {
+    let text = stdout.trim().trim_start_matches('v');
+    let mut parts = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|p| !p.is_empty());
+    let mut next = || parts.next()?.parse::<u32>().ok();
+    Some((next()?, next().unwrap_or(0), next().unwrap_or(0)))
+}
+
+pub fn version_supported(version: (u32, u32, u32)) -> bool {
+    version.0 == OP_MAJOR
+}
+
+/// A signed-in 1Password account as `op account list` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Account {
+    pub id: String,
+    pub email: String,
+    pub url: String,
+}
+
+#[derive(Deserialize)]
+struct RawAccount {
+    #[serde(default)]
+    account_uuid: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    url: String,
+}
+
+/// Parse `op account list --format json`.
+pub fn parse_accounts(json: &str) -> Result<Vec<Account>, CredentialError> {
+    let raw: Vec<RawAccount> = serde_json::from_str(json).map_err(|_| CredentialError::Parse)?;
+    Ok(raw
+        .into_iter()
+        .filter(|a| !a.account_uuid.is_empty())
+        .map(|a| Account {
+            id: a.account_uuid,
+            email: a.email,
+            url: a.url,
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -694,5 +807,80 @@ mod tests {
         assert!(cache.get(t0 + METADATA_TTL).is_none());
         cache.clear();
         assert!(cache.get(t0).is_none());
+    }
+
+    #[test]
+    fn builds_the_op_command_lines() {
+        assert_eq!(args_version(), ["--version"]);
+        assert_eq!(
+            args_item_list(Some("ACCT")),
+            [
+                "item",
+                "list",
+                "--categories",
+                "Login",
+                "--format",
+                "json",
+                "--account",
+                "ACCT"
+            ]
+        );
+        assert_eq!(
+            args_item_list(None).last().map(String::as_str),
+            Some("json")
+        );
+        assert_eq!(
+            args_item_list(Some("")).len(),
+            6,
+            "an empty account adds nothing"
+        );
+        let fields = args_item_fields("abc123", Some("ACCT"));
+        assert_eq!(&fields[..3], ["item", "get", "abc123"]);
+        assert!(fields.contains(&"--reveal".to_string()));
+        assert!(
+            fields
+                .windows(2)
+                .any(|w| w == ["--fields", "label=username,label=password"])
+        );
+        assert!(
+            !fields.contains(&"--otp".to_string()),
+            "otp has its own call"
+        );
+        assert_eq!(
+            args_item_otp("abc123", None),
+            ["item", "get", "abc123", "--otp"]
+        );
+        // An item id is one argument: nothing in it can add flags.
+        let sneaky = args_item_otp("x --reveal", None);
+        assert_eq!(sneaky[2], "x --reveal");
+        assert_eq!(sneaky.len(), 4);
+    }
+
+    #[test]
+    fn reads_op_versions_and_requires_2x() {
+        assert_eq!(
+            parse_op_version(
+                "2.30.0
+"
+            ),
+            Some((2, 30, 0))
+        );
+        assert_eq!(parse_op_version("v2.4.1"), Some((2, 4, 1)));
+        assert_eq!(parse_op_version("2.18"), Some((2, 18, 0)));
+        assert_eq!(parse_op_version("garbage"), None);
+        assert!(version_supported((2, 0, 0)));
+        assert!(!version_supported((1, 12, 4)));
+        assert!(!version_supported((3, 0, 0)));
+    }
+
+    #[test]
+    fn parses_the_account_list() {
+        let json = r#"[{"url":"my.1password.com","email":"a@b.c","user_uuid":"U","account_uuid":"ACCT1"},
+                       {"url":"x","email":"no id"}]"#;
+        let accounts = parse_accounts(json).unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].id, "ACCT1");
+        assert_eq!(parse_accounts("[]").unwrap(), vec![]);
+        assert_eq!(parse_accounts("nope"), Err(CredentialError::Parse));
     }
 }

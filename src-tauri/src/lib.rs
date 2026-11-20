@@ -75,6 +75,8 @@ pub fn run() {
             ui_api::update_settings,
             ui_api::open_recipes_folder,
             ui_api::get_licenses,
+            onepassword::op_detect,
+            onepassword::op_test_connection,
             portability::get_config_location,
             portability::export_config,
             portability::begin_import,
