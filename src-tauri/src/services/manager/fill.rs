@@ -35,7 +35,7 @@ pub struct FillState {
     forms: HashMap<ServiceId, LoginForm>,
     /// What the picker offered: the origin it was matched for and the item ids, so only one of
     /// those can be chosen, and only while the page is still on that origin.
-    picks: HashMap<ServiceId, (String, Vec<String>)>,
+    picks: HashMap<ServiceId, (FillTarget, String, Vec<String>)>,
     /// Item ids the user filled with lately, most recent first.
     recent: Vec<String>,
 }
@@ -89,9 +89,19 @@ pub struct BarEvent {
     pub state: BarState,
 }
 
+/// Which window a fill goes into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillTarget {
+    /// The service's own page.
+    Main,
+    /// A sign-in popup window the service opened (Google, Microsoft).
+    Popup,
+}
+
 /// Everything a fill needs that is read on the UI thread.
 #[derive(Debug, Clone)]
 pub struct FillContext {
+    pub target: FillTarget,
     pub url: String,
     pub origin: String,
     pub host: String,
@@ -186,6 +196,7 @@ impl<H: WebviewHost> ServiceManager<H> {
         let host = credentials::host_of(&url).ok_or(FillRefusal::Unsupported)?;
         let settings = state.read_config().settings.onepassword.clone();
         Ok(FillContext {
+            target: FillTarget::Main,
             url,
             origin,
             host,
@@ -194,6 +205,37 @@ impl<H: WebviewHost> ServiceManager<H> {
             account: settings.account_id,
             submit: settings.submit_after_fill,
         })
+    }
+
+    /// Like [`Self::fill_context`] for the service's sign-in popup. A popup has no login-form
+    /// detector, so a one-time code is always fetched too (in parallel, so it costs no extra wait).
+    pub fn fill_context_popup(
+        &self,
+        state: &AppState,
+        id: ServiceId,
+    ) -> Result<FillContext, FillRefusal> {
+        if !fill_enabled(state, id) {
+            return Err(FillRefusal::Off);
+        }
+        let url = self.host.popup_url(id).ok_or(FillRefusal::NoPage)?;
+        let origin = credentials::origin_of(&url).ok_or(FillRefusal::Unsupported)?;
+        let host = credentials::host_of(&url).ok_or(FillRefusal::Unsupported)?;
+        let settings = state.read_config().settings.onepassword.clone();
+        Ok(FillContext {
+            target: FillTarget::Popup,
+            url,
+            origin,
+            host,
+            want_otp: true,
+            op_path: settings.op_path,
+            account: settings.account_id,
+            submit: settings.submit_after_fill,
+        })
+    }
+
+    /// A status in the popup's title bar while `op` works (`None` clears it).
+    pub fn set_popup_status(&mut self, id: ServiceId, status: Option<&str>) {
+        self.host.set_popup_status(id, status);
     }
 
     pub fn cached_logins(&self, now: Instant) -> Option<Vec<Login>> {
@@ -229,8 +271,21 @@ impl<H: WebviewHost> ServiceManager<H> {
         self.fill.gate.recall(id, now).map(str::to_string)
     }
 
-    pub fn offer_picks(&mut self, id: ServiceId, origin: &str, item_ids: Vec<String>) {
-        self.fill.picks.insert(id, (origin.to_string(), item_ids));
+    pub fn offer_picks(
+        &mut self,
+        id: ServiceId,
+        origin: &str,
+        target: FillTarget,
+        item_ids: Vec<String>,
+    ) {
+        self.fill
+            .picks
+            .insert(id, (target, origin.to_string(), item_ids));
+    }
+
+    /// Where the open picker's choice will go.
+    pub fn pick_target(&self, id: ServiceId) -> Option<FillTarget> {
+        self.fill.picks.get(&id).map(|(target, _, _)| *target)
     }
 
     /// The picker offered this item for `origin`. Anything else the UI sends, or a pick made after
@@ -239,7 +294,7 @@ impl<H: WebviewHost> ServiceManager<H> {
         self.fill
             .picks
             .get(&id)
-            .is_some_and(|(offered_origin, items)| {
+            .is_some_and(|(_, offered_origin, items)| {
                 offered_origin == origin && items.iter().any(|o| o == item_id)
             })
     }
@@ -254,17 +309,21 @@ impl<H: WebviewHost> ServiceManager<H> {
         id: ServiceId,
         expected_origin: &str,
         script: &str,
+        target: FillTarget,
     ) -> Result<(), FillRefusal> {
-        let now = self
-            .host
-            .current_url(id)
-            .and_then(|url| credentials::origin_of(&url));
+        let url = match target {
+            FillTarget::Main => self.host.current_url(id),
+            FillTarget::Popup => self.host.popup_url(id),
+        };
+        let now = url.and_then(|url| credentials::origin_of(&url));
         if now.as_deref() != Some(expected_origin) {
             return Err(FillRefusal::PageChanged);
         }
-        self.host
-            .execute_script(id, script)
-            .map_err(|_| FillRefusal::NoPage)
+        match target {
+            FillTarget::Main => self.host.execute_script(id, script),
+            FillTarget::Popup => self.host.execute_popup_script(id, script),
+        }
+        .map_err(|_| FillRefusal::NoPage)
     }
 }
 
@@ -443,7 +502,11 @@ mod tests {
             .host
             .urls
             .insert(f.id, "https://acme.slack.com/other".into());
-        assert_eq!(f.manager.deliver_fill(f.id, &ctx.origin, "fill()"), Ok(()));
+        assert_eq!(
+            f.manager
+                .deliver_fill(f.id, &ctx.origin, "fill()", FillTarget::Main),
+            Ok(())
+        );
         assert!(
             f.manager
                 .host
@@ -460,7 +523,8 @@ mod tests {
             f.manager.host.calls.clear();
             f.manager.host.urls.insert(f.id, moved.into());
             assert_eq!(
-                f.manager.deliver_fill(f.id, &ctx.origin, "fill()"),
+                f.manager
+                    .deliver_fill(f.id, &ctx.origin, "fill()", FillTarget::Main),
                 Err(FillRefusal::PageChanged),
                 "{moved}"
             );
@@ -474,7 +538,7 @@ mod tests {
         let now = Instant::now();
         let origin = "https://acme.slack.com";
         f.manager
-            .offer_picks(f.id, origin, vec!["a".into(), "b".into()]);
+            .offer_picks(f.id, origin, FillTarget::Main, vec!["a".into(), "b".into()]);
         assert!(f.manager.pick_was_offered(f.id, origin, "a"));
         assert!(!f.manager.pick_was_offered(f.id, origin, "zzz"));
         assert!(
@@ -515,8 +579,12 @@ mod tests {
             },
             now,
         );
-        f.manager
-            .offer_picks(f.id, "https://acme.slack.com", vec!["a".into()]);
+        f.manager.offer_picks(
+            f.id,
+            "https://acme.slack.com",
+            FillTarget::Main,
+            vec!["a".into()],
+        );
         assert!(f.manager.begin_fill(f.id, now));
         f.manager.clear_login_form(f.id);
         assert!(
@@ -557,12 +625,16 @@ mod tests {
                 &f.manager.cached_logins(now).unwrap_or_default(),
             );
             let origin = ctx.map(|c| c.origin).unwrap_or_default();
-            let _ = f.manager.deliver_fill(f.id, &origin, SECRET_SCRIPT);
+            let _ = f
+                .manager
+                .deliver_fill(f.id, &origin, SECRET_SCRIPT, FillTarget::Main);
             f.manager
                 .host
                 .urls
                 .insert(f.id, "https://evil.example/path?token=SEKRIT".into());
-            let _ = f.manager.deliver_fill(f.id, &origin, SECRET_SCRIPT);
+            let _ = f
+                .manager
+                .deliver_fill(f.id, &origin, SECRET_SCRIPT, FillTarget::Main);
         });
         for secret in [
             "p@ss-W0rd-77",
@@ -577,5 +649,90 @@ mod tests {
 {logs}"
             );
         }
+    }
+
+    #[test]
+    fn a_popup_fill_uses_the_popups_address_and_window_only() {
+        let mut f = fixture(true);
+        // No popup open: nothing to fill, even though the service page is.
+        assert_eq!(
+            f.manager.fill_context_popup(&f.state, f.id).err(),
+            Some(FillRefusal::NoPage)
+        );
+
+        f.manager
+            .host
+            .popup_urls
+            .insert(f.id, "https://accounts.google.com/signin/v2".into());
+        let ctx = f
+            .manager
+            .fill_context_popup(&f.state, f.id)
+            .expect("popup context");
+        assert_eq!(ctx.target, FillTarget::Popup);
+        assert_eq!(ctx.origin, "https://accounts.google.com");
+        assert!(
+            ctx.want_otp,
+            "a popup has no detector, so the code is always fetched"
+        );
+
+        // The script goes to the popup, not to the service page.
+        assert_eq!(
+            f.manager
+                .deliver_fill(f.id, &ctx.origin, "fill()", FillTarget::Popup),
+            Ok(())
+        );
+        assert!(
+            f.manager
+                .host
+                .calls
+                .contains(&HostCall::ExecutePopupScript(f.id, "fill()".into()))
+        );
+        assert!(
+            !f.manager
+                .host
+                .calls
+                .contains(&HostCall::ExecuteScript(f.id, "fill()".into()))
+        );
+
+        // The popup moved to another origin: dropped.
+        f.manager.host.calls.clear();
+        f.manager
+            .host
+            .popup_urls
+            .insert(f.id, "https://evil.example/".into());
+        assert_eq!(
+            f.manager
+                .deliver_fill(f.id, &ctx.origin, "fill()", FillTarget::Popup),
+            Err(FillRefusal::PageChanged)
+        );
+        // The popup closed: dropped too.
+        f.manager.host.popup_urls.remove(&f.id);
+        assert_eq!(
+            f.manager
+                .deliver_fill(f.id, &ctx.origin, "fill()", FillTarget::Popup),
+            Err(FillRefusal::PageChanged)
+        );
+        assert!(f.manager.host.calls.is_empty());
+
+        // 1Password off: refused for popups as well.
+        let off = fixture(false);
+        assert_eq!(
+            off.manager.fill_context_popup(&off.state, off.id).err(),
+            Some(FillRefusal::Off)
+        );
+    }
+
+    #[test]
+    fn a_picker_remembers_where_its_choice_goes() {
+        let mut f = fixture(true);
+        f.manager.offer_picks(
+            f.id,
+            "https://accounts.google.com",
+            FillTarget::Popup,
+            vec!["a".into()],
+        );
+        assert_eq!(f.manager.pick_target(f.id), Some(FillTarget::Popup));
+        f.manager.finish_pick(f.id);
+        assert_eq!(f.manager.pick_target(f.id), None);
     }
 }

@@ -88,6 +88,58 @@ pub fn show(app: &AppHandle, id: ServiceId) -> tauri::Result<()> {
     Ok(())
 }
 
+const LOGIN_PREFIX: &str = "login";
+
+/// Parse `login|<service id>|<item id>`.
+fn parse_login(raw: &str) -> Option<(ServiceId, String)> {
+    let mut parts = raw.splitn(3, '|');
+    if parts.next()? != LOGIN_PREFIX {
+        return None;
+    }
+    let id = ServiceId::parse_str(parts.next()?).ok()?;
+    let item = parts.next()?;
+    (!item.is_empty()).then(|| (id, item.to_string()))
+}
+
+/// Menu text: `&` would turn the next letter into a keyboard mnemonic, so it is doubled.
+fn menu_label(candidate: &crate::services::manager::fill::Candidate) -> String {
+    let text = match &candidate.username {
+        Some(user) => format!("{} - {user}", candidate.title),
+        None => candidate.title.clone(),
+    };
+    text.replace('&', "&&")
+}
+
+/// The login picker for a sign-in popup, as a native menu at the cursor (a popup window is
+/// outside the sidebar, so the sidebar's picker cannot be shown over it).
+pub fn show_login_picker(
+    app: &AppHandle,
+    id: ServiceId,
+    candidates: &[crate::services::manager::fill::Candidate],
+) -> tauri::Result<()> {
+    let items: Vec<MenuItem<tauri::Wry>> = candidates
+        .iter()
+        .map(|c| {
+            MenuItem::with_id(
+                app,
+                format!("{LOGIN_PREFIX}|{id}|{}", c.id),
+                menu_label(c),
+                true,
+                None::<&str>,
+            )
+        })
+        .collect::<tauri::Result<_>>()?;
+    let refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = items
+        .iter()
+        .map(|i| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+        .collect();
+    let menu = Menu::with_items(app, &refs)?;
+    if let Some(window) = app.get_window(crate::app::MAIN_WINDOW) {
+        window.popup_menu(&menu)?;
+    }
+    Ok(())
+}
+
 /// Moves a service one place within its workspace.
 fn move_by(app: &AppHandle, id: ServiceId, delta: isize) {
     let state = app.state::<AppState>();
@@ -107,6 +159,13 @@ fn move_by(app: &AppHandle, id: ServiceId, delta: isize) {
 
 /// Routes a native menu click. Returns false for ids that are not ours.
 pub fn handle_menu_event(app: &AppHandle, raw: &str) -> bool {
+    if let Some((id, item)) = parse_login(raw) {
+        #[cfg(windows)]
+        crate::services::manager::runtime::onepassword_pick(app, id, item);
+        #[cfg(not(windows))]
+        let _ = (app, id, item);
+        return true;
+    }
     let Some((id, action)) = parse(raw) else {
         return false;
     };
@@ -148,5 +207,24 @@ mod tests {
         assert_eq!(parse("quit"), None);
         assert_eq!(parse("svc|not-a-uuid|reload"), None);
         assert_eq!(parse(&format!("svc|{}", ServiceId::now_v7())), None);
+    }
+
+    #[test]
+    fn login_picker_ids_round_trip_and_labels_escape_mnemonics() {
+        let id = ServiceId::now_v7();
+        assert_eq!(
+            parse_login(&format!("login|{id}|abc123")),
+            Some((id, "abc123".to_string()))
+        );
+        assert_eq!(parse_login(&format!("svc|{id}|reload")), None);
+        assert_eq!(parse_login(&format!("login|{id}|")), None);
+        assert_eq!(parse_login("login|not-an-id|x"), None);
+
+        let candidate = crate::services::manager::fill::Candidate {
+            id: "a".into(),
+            title: "R&D tools".into(),
+            username: Some("alice".into()),
+        };
+        assert_eq!(menu_label(&candidate), "R&&D tools - alice");
     }
 }

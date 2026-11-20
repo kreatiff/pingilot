@@ -4,6 +4,10 @@
 //!
 //! The bar and picker get titles, usernames and a host. Secrets stay in `Zeroizing` values that
 //! move from the worker thread to the UI thread and are dropped right after `ExecuteScript`.
+//!
+//! A fill goes either into the service's page (feedback in the sidebar strip and picker) or into
+//! a sign-in popup window, which lives outside the sidebar: its feedback is the popup's title
+//! bar ("Waiting for 1Password..."), a toast for errors and a native menu for the picker.
 
 use std::time::Instant;
 
@@ -11,28 +15,64 @@ use pingilot_core::ServiceId;
 use pingilot_core::credentials::{
     CredentialProvider as _, FillRequest, Login, OpFailure, fill_script,
 };
+use pingilot_core::notify::ToastSpec;
 use tauri::{AppHandle, Emitter as _, Manager as _};
 
 use super::with_manager;
 use crate::bridge::FILL_JS;
 use crate::onepassword::{OpCli, SystemRunner, discover_here};
-use crate::services::manager::fill::{BarEvent, BarState, Candidate, FillContext, LoginForm};
+use crate::services::manager::fill::{
+    BarEvent, BarState, Candidate, FillContext, FillTarget, LoginForm,
+};
 use crate::state::AppState;
 
-fn emit(app: &AppHandle, id: ServiceId, state: BarState) {
-    let _ = app.emit(
-        "onepassword-bar",
-        BarEvent {
-            service_id: id,
-            state,
+/// Show `state` where the fill is happening.
+fn feedback(app: &AppHandle, id: ServiceId, target: FillTarget, state: BarState) {
+    match target {
+        FillTarget::Main => {
+            let _ = app.emit(
+                "onepassword-bar",
+                BarEvent {
+                    service_id: id,
+                    state,
+                },
+            );
+        }
+        FillTarget::Popup => match state {
+            BarState::Waiting => {
+                with_manager(|m| m.set_popup_status(id, Some("Waiting for 1Password...")));
+            }
+            BarState::Error { message } => {
+                with_manager(|m| m.set_popup_status(id, None));
+                crate::notify::show_os_toast(
+                    app,
+                    u64::MAX,
+                    &ToastSpec {
+                        title: "1Password".into(),
+                        body: message,
+                        silent: true,
+                        flash_taskbar: false,
+                    },
+                );
+            }
+            BarState::Pick { candidates, .. } => {
+                with_manager(|m| m.set_popup_status(id, None));
+                if let Err(err) = crate::service_menu::show_login_picker(app, id, &candidates) {
+                    tracing::warn!(?err, "login picker menu failed");
+                }
+            }
+            BarState::Hidden | BarState::Available { .. } => {
+                with_manager(|m| m.set_popup_status(id, None));
+            }
         },
-    );
+    }
 }
 
-fn error(app: &AppHandle, id: ServiceId, message: &str) {
-    emit(
+fn error(app: &AppHandle, id: ServiceId, target: FillTarget, message: &str) {
+    feedback(
         app,
         id,
+        target,
         BarState::Error {
             message: message.to_string(),
         },
@@ -46,34 +86,47 @@ pub fn on_login_form(app: &AppHandle, id: ServiceId, password: bool, otp: bool) 
         m.note_login_form(&state, id, LoginForm { password, otp }, Instant::now())
     })
     .unwrap_or(BarState::Hidden);
-    emit(app, id, bar);
+    feedback(app, id, FillTarget::Main, bar);
 }
 
 /// The page navigated: hide the bar until its new page reports a form.
 pub fn on_navigated(app: &AppHandle, id: ServiceId) {
-    emit(app, id, BarState::Hidden);
+    feedback(app, id, FillTarget::Main, BarState::Hidden);
 }
 
 pub fn dismiss(app: &AppHandle, id: ServiceId) {
     with_manager(|m| {
         m.clear_login_form(id);
     });
-    emit(app, id, BarState::Hidden);
+    feedback(app, id, FillTarget::Main, BarState::Hidden);
 }
 
-/// The user asked to fill (Ctrl+\ or the bar's Fill button).
+/// The user asked to fill the service's page (Ctrl+\ or the bar's Fill button).
 pub fn request_fill(app: &AppHandle, id: ServiceId) {
     let state = app.state::<AppState>();
-    let ctx = match with_manager(|m| m.fill_context(&state, id)) {
-        Some(Ok(ctx)) => ctx,
-        Some(Err(refusal)) => return error(app, id, refusal.message()),
-        None => return,
-    };
+    match with_manager(|m| m.fill_context(&state, id)) {
+        Some(Ok(ctx)) => begin(app, id, ctx),
+        Some(Err(refusal)) => error(app, id, FillTarget::Main, refusal.message()),
+        None => {}
+    }
+}
+
+/// `Ctrl+\` inside one of the service's sign-in popups.
+pub fn request_fill_popup(app: &AppHandle, id: ServiceId) {
+    let state = app.state::<AppState>();
+    match with_manager(|m| m.fill_context_popup(&state, id)) {
+        Some(Ok(ctx)) => begin(app, id, ctx),
+        Some(Err(refusal)) => error(app, id, FillTarget::Popup, refusal.message()),
+        None => {}
+    }
+}
+
+fn begin(app: &AppHandle, id: ServiceId, ctx: FillContext) {
     let cached = with_manager(|m| m.cached_logins(Instant::now())).flatten();
     if let Some(logins) = cached {
         return proceed(app, id, &ctx, &logins);
     }
-    emit(app, id, BarState::Waiting);
+    feedback(app, id, ctx.target, BarState::Waiting);
     let app = app.clone();
     std::thread::spawn(move || {
         let listed = provider(&ctx).and_then(|p| p.list_logins());
@@ -83,17 +136,24 @@ pub fn request_fill(app: &AppHandle, id: ServiceId) {
                 with_manager(|m| m.store_logins(logins.clone(), Instant::now()));
                 proceed(&on_main, id, &ctx, &logins);
             }
-            Err(failure) => error(&on_main, id, failure.advice()),
+            Err(failure) => error(&on_main, id, ctx.target, failure.advice()),
         });
     });
 }
 
-/// The user chose a login in the picker.
+/// The user chose a login in the picker (the sidebar's, or the popup's native menu).
 pub fn pick(app: &AppHandle, id: ServiceId, item_id: String) {
     let state = app.state::<AppState>();
-    let ctx = match with_manager(|m| m.fill_context(&state, id)) {
+    let Some(target) = with_manager(|m| m.pick_target(id)).flatten() else {
+        return;
+    };
+    let context = match target {
+        FillTarget::Main => with_manager(|m| m.fill_context(&state, id)),
+        FillTarget::Popup => with_manager(|m| m.fill_context_popup(&state, id)),
+    };
+    let ctx = match context {
         Some(Ok(ctx)) => ctx,
-        Some(Err(refusal)) => return error(app, id, refusal.message()),
+        Some(Err(refusal)) => return error(app, id, target, refusal.message()),
         None => return,
     };
     // The picker offered this item for the origin it was opened on, and it must still match the
@@ -112,6 +172,7 @@ pub fn pick(app: &AppHandle, id: ServiceId, item_id: String) {
         return error(
             app,
             id,
+            target,
             "The page changed, so nothing was filled. Try again.",
         );
     }
@@ -129,6 +190,7 @@ fn proceed(app: &AppHandle, id: ServiceId, ctx: &FillContext, logins: &[Login]) 
         [] => error(
             app,
             id,
+            ctx.target,
             &format!("No saved login for {} in 1Password.", ctx.host),
         ),
         [only] => start_fill(app, id, ctx.clone(), only.id.clone()),
@@ -144,12 +206,14 @@ fn proceed(app: &AppHandle, id: ServiceId, ctx: &FillContext, logins: &[Login]) 
                 m.offer_picks(
                     id,
                     &ctx.origin,
+                    ctx.target,
                     several.iter().map(|l| l.id.clone()).collect(),
                 );
             });
-            emit(
+            feedback(
                 app,
                 id,
+                ctx.target,
                 BarState::Pick {
                     host: ctx.host.clone(),
                     candidates: several.iter().map(Candidate::from).collect(),
@@ -165,7 +229,7 @@ fn start_fill(app: &AppHandle, id: ServiceId, ctx: FillContext, item_id: String)
         return; // a second press within 2 s
     }
     with_manager(|m| m.remember_pick(id, &item_id, now));
-    emit(app, id, BarState::Waiting);
+    feedback(app, id, ctx.target, BarState::Waiting);
 
     let app = app.clone();
     std::thread::spawn(move || {
@@ -173,14 +237,15 @@ fn start_fill(app: &AppHandle, id: ServiceId, ctx: FillContext, item_id: String)
         let on_main = app.clone();
         let _ = app.run_on_main_thread(move || match result {
             Ok(script) => {
-                let outcome = with_manager(|m| m.deliver_fill(id, &ctx.origin, &script));
+                let outcome =
+                    with_manager(|m| m.deliver_fill(id, &ctx.origin, &script, ctx.target));
                 drop(script); // wiped here
                 match outcome {
-                    Some(Ok(())) | None => emit(&on_main, id, BarState::Hidden),
-                    Some(Err(refusal)) => error(&on_main, id, refusal.message()),
+                    Some(Ok(())) | None => feedback(&on_main, id, ctx.target, BarState::Hidden),
+                    Some(Err(refusal)) => error(&on_main, id, ctx.target, refusal.message()),
                 }
             }
-            Err(failure) => error(&on_main, id, failure.advice()),
+            Err(failure) => error(&on_main, id, ctx.target, failure.advice()),
         });
     });
 }

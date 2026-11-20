@@ -69,6 +69,13 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         )
     };
     crate::settings::apply_theme(app, theme);
+    crate::settings::set_fill_shortcut(
+        app.state::<AppState>()
+            .read_config()
+            .settings
+            .onepassword
+            .enabled,
+    );
     if start_hidden {
         let _ = window.hide();
     }

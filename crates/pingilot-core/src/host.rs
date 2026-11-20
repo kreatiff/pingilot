@@ -72,6 +72,8 @@ pub enum HostEvent {
     NotificationCloseRequested {
         notification_id: u64,
     },
+    /// `Ctrl+\` was pressed inside one of the service's sign-in popup windows.
+    PopupFillRequested,
     PermissionRequested {
         request_id: u64,
         kind: PermissionKind,
@@ -184,6 +186,16 @@ pub trait WebviewHost {
     fn current_url(&self, _id: ServiceId) -> Option<String> {
         None
     }
+    /// Address of the service's newest open popup window (a sign-in popup), from the browser.
+    fn popup_url(&self, _id: ServiceId) -> Option<String> {
+        None
+    }
+    /// Run a script in the service's newest popup window.
+    fn execute_popup_script(&mut self, _id: ServiceId, _js: &str) -> Result<(), HostError> {
+        Err(HostError::NotFound)
+    }
+    /// Show a short status in the popup's title bar (`None` restores it).
+    fn set_popup_status(&mut self, _id: ServiceId, _status: Option<&str>) {}
     fn execute_script(&mut self, id: ServiceId, js: &str) -> Result<(), HostError>;
     fn close(&mut self, id: ServiceId) -> Result<(), HostError>;
     fn resolve_permission(
@@ -278,6 +290,8 @@ mod fake {
         SetZoom(ServiceId, f64),
         OpenDevTools(ServiceId),
         Navigate(ServiceId, String),
+        ExecutePopupScript(ServiceId, String),
+        SetPopupStatus(ServiceId, Option<String>),
         SetColorScheme(ServiceId, Theme),
     }
 
@@ -291,6 +305,8 @@ mod fake {
         pub recreate_succeeds: bool,
         /// What `current_url` answers, per service (tests set it).
         pub urls: BTreeMap<ServiceId, String>,
+        /// What `popup_url` answers, per service.
+        pub popup_urls: BTreeMap<ServiceId, String>,
         next_script_token: u64,
         sinks: BTreeMap<ServiceId, HostEventSink>,
         global_sink: Option<GlobalEventSink>,
@@ -320,6 +336,7 @@ mod fake {
                 memory_snapshot: ProcessMemorySnapshot::default(),
                 recreate_succeeds: true,
                 urls: BTreeMap::new(),
+                popup_urls: BTreeMap::new(),
                 next_script_token: 1,
                 sinks: BTreeMap::new(),
                 global_sink: None,
@@ -420,6 +437,21 @@ mod fake {
             self.require(id)?;
             self.calls.push(HostCall::Navigate(id, url.to_string()));
             Ok(())
+        }
+        fn popup_url(&self, id: ServiceId) -> Option<String> {
+            self.popup_urls.get(&id).cloned()
+        }
+        fn execute_popup_script(&mut self, id: ServiceId, js: &str) -> Result<(), HostError> {
+            if !self.popup_urls.contains_key(&id) {
+                return Err(HostError::NotFound);
+            }
+            self.calls
+                .push(HostCall::ExecutePopupScript(id, js.to_owned()));
+            Ok(())
+        }
+        fn set_popup_status(&mut self, id: ServiceId, status: Option<&str>) {
+            self.calls
+                .push(HostCall::SetPopupStatus(id, status.map(str::to_owned)));
         }
         fn current_url(&self, id: ServiceId) -> Option<String> {
             self.live

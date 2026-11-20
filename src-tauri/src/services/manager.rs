@@ -235,6 +235,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                 self.drive(state, id, ev, no_sink());
                 Vec::new()
             }
+            HostEvent::PopupFillRequested => vec![BridgeEffect::PopupFillRequested],
             HostEvent::ProcessFailed { kind } => {
                 self.on_process_failed(state, id, kind, Instant::now());
                 Vec::new()
@@ -282,6 +283,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                         BridgeEffect::BadgesChanged
                         | BridgeEffect::TitleChanged
                         | BridgeEffect::LoginForm { .. }
+                        | BridgeEffect::PopupFillRequested
                         | BridgeEffect::ScheduleBadgeFlush { .. } => {}
                     }
                 }
@@ -817,6 +819,9 @@ pub mod runtime {
                 match fx {
                     crate::bridge::BridgeEffect::LoginForm { password, otp } => {
                         fill_flow::on_login_form(&app_handle, id, password, otp);
+                    }
+                    crate::bridge::BridgeEffect::PopupFillRequested => {
+                        fill_flow::request_fill_popup(&app_handle, id);
                     }
                     crate::bridge::BridgeEffect::BadgesChanged
                     | crate::bridge::BridgeEffect::TitleChanged => {

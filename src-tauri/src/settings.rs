@@ -42,12 +42,21 @@ pub fn apply(app: &AppHandle, incoming: Settings) -> Result<Settings, String> {
     }
 
     state.write_config(|config| config.settings = new.clone());
+    set_fill_shortcut(new.onepassword.enabled);
 
     if new.theme != current.theme {
         apply_theme(app, new.theme);
     }
     let _ = app.emit("settings-changed", ());
     Ok(new)
+}
+
+/// `Ctrl+\` is only taken from pages while 1Password fill is on.
+pub fn set_fill_shortcut(enabled: bool) {
+    #[cfg(windows)]
+    pingilot_win::host::set_fill_shortcut_enabled(enabled);
+    #[cfg(not(windows))]
+    let _ = enabled;
 }
 
 fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {

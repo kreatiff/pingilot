@@ -45,6 +45,8 @@ pub enum BridgeEffect {
         password: bool,
         otp: bool,
     },
+    /// `Ctrl+\` was pressed in a sign-in popup window.
+    PopupFillRequested,
 }
 
 #[derive(Debug, Default)]

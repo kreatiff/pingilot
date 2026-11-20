@@ -99,7 +99,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GetClientRect, HWND_TOP, IsWindow, MoveWindow, RegisterClassExW, SW_HIDE, SW_SHOWNA,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow, WM_DESTROY,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, SetWindowTextW, ShowWindow, WM_DESTROY,
     WM_POWERBROADCAST, WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW,
     WS_VISIBLE,
 };
@@ -108,8 +108,25 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR};
 const WINDOW_CLASS: windows::core::PCWSTR = windows::core::w!("PingilotServiceHost");
 const POPUP_WINDOW_CLASS: windows::core::PCWSTR = windows::core::w!("PingilotPopupHost");
 
+/// Whether `Ctrl+\` is claimed for the 1Password fill. Off, the key reaches the page (and any
+/// extension or site that wants it); on, it is hidden from the page and becomes a shortcut event.
+static FILL_SHORTCUT_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Called when the 1Password setting changes.
+pub fn set_fill_shortcut_enabled(enabled: bool) {
+    FILL_SHORTCUT_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn fill_shortcut_enabled() -> bool {
+    FILL_SHORTCUT_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 thread_local! {
     static POPUPS: RefCell<HashMap<isize, ICoreWebView2Controller>> = RefCell::new(HashMap::new());
+    /// Open popup windows in creation order with their owning service, so the newest popup of a
+    /// service can be found (sign-in flows have one at a time).
+    static POPUP_ORDER: RefCell<Vec<(isize, ServiceId)>> = const { RefCell::new(Vec::new()) };
     /// Host-wide event sink (`PowerResume`, `BrowserProcessExited`). Thread-local
     /// because the `WM_POWERBROADCAST` subclass procedure has no other way to
     /// reach it; every WebView2 call is on the one UI thread anyway.
@@ -514,6 +531,49 @@ impl WebviewHost for Host {
         unsafe {
             let webview = controller.CoreWebView2().map_err(platform_err)?;
             webview.Navigate(&HSTRING::from(url)).map_err(platform_err)
+        }
+    }
+
+    fn popup_url(&self, id: ServiceId) -> Option<String> {
+        let (_, controller) = newest_popup(id)?;
+        // SAFETY: `controller` is live and this runs on the UI thread; `take_pwstr` frees the
+        // CoTaskMem string WebView2 returns.
+        unsafe {
+            let webview = controller.CoreWebView2().ok()?;
+            let mut raw = windows::core::PWSTR::null();
+            webview.Source(&mut raw).ok()?;
+            Some(take_pwstr(raw))
+        }
+    }
+
+    fn execute_popup_script(&mut self, id: ServiceId, js: &str) -> Result<(), HostError> {
+        let (_, controller) = newest_popup(id).ok_or(HostError::NotFound)?;
+        // SAFETY: see `popup_url`; fire-and-forget like `execute_script`.
+        unsafe {
+            let webview = controller.CoreWebView2().map_err(platform_err)?;
+            let handler = ExecuteScriptCompletedHandler::create(Box::new(|result, _json| {
+                if let Err(err) = result {
+                    warn!(?err, "WebviewHost: popup execute_script failed");
+                }
+                Ok(())
+            }));
+            webview
+                .ExecuteScript(&HSTRING::from(js), &handler)
+                .map_err(platform_err)
+        }
+    }
+
+    fn set_popup_status(&mut self, id: ServiceId, status: Option<&str>) {
+        let Some((hwnd, _)) = newest_popup(id) else {
+            return;
+        };
+        let title = match status {
+            Some(text) => format!("Pingilot - {text}"),
+            None => "Pingilot".to_string(),
+        };
+        // SAFETY: `hwnd` is a live popup window of this process on the UI thread.
+        unsafe {
+            let _ = SetWindowTextW(HWND(hwnd as *mut core::ffi::c_void), &HSTRING::from(title));
         }
     }
 
@@ -1035,9 +1095,9 @@ fn install_accelerators(controller: &ICoreWebView2Controller) -> windows::core::
             let Some(shortcut) = shortcuts::from_key(vk, mods, cfg!(debug_assertions)) else {
                 return Ok(());
             };
-            // The 1Password fill action is not implemented yet; until it is,
-            // `Ctrl+\` must keep reaching the page (and the 1Password extension).
-            if shortcut == Shortcut::FillOnePassword {
+            // `Ctrl+\` is only claimed while the 1Password fill is on; otherwise it keeps
+            // reaching the page.
+            if shortcut == Shortcut::FillOnePassword && !fill_shortcut_enabled() {
                 return Ok(());
             }
             args.SetHandled(true)?;
@@ -1054,6 +1114,61 @@ fn install_accelerators(controller: &ICoreWebView2Controller) -> windows::core::
     let mut token = 0i64;
     // SAFETY: `controller` is live on the UI thread; WebView2 keeps the handler.
     unsafe { controller.add_AcceleratorKeyPressed(&handler, &mut token) }
+}
+
+/// Popup windows only know one shortcut: `Ctrl+\`, to fill a sign-in popup from 1Password.
+fn install_popup_fill_accelerator(
+    controller: &ICoreWebView2Controller,
+    id: ServiceId,
+    on_event: HostEventSink,
+) -> windows::core::Result<()> {
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        // SAFETY: `args` is the live event args on the UI thread for this callback.
+        unsafe {
+            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND(0);
+            args.KeyEventKind(&mut kind)?;
+            if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || !fill_shortcut_enabled() {
+                return Ok(());
+            }
+            let mut vk = 0u32;
+            args.VirtualKey(&mut vk)?;
+            let mods = Modifiers::new(
+                key_is_down(VK_CONTROL.0),
+                key_is_down(VK_SHIFT.0),
+                key_is_down(VK_MENU.0),
+            );
+            if shortcuts::from_key(vk, mods, false) != Some(Shortcut::FillOnePassword) {
+                return Ok(());
+            }
+            args.SetHandled(true)?;
+            let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+            args.PhysicalKeyStatus(&mut status)?;
+            if !status.WasKeyDown.as_bool() {
+                on_event(id, HostEvent::PopupFillRequested);
+            }
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    // SAFETY: `controller` is live on the UI thread; WebView2 keeps the handler.
+    unsafe { controller.add_AcceleratorKeyPressed(&handler, &mut token) }
+}
+
+/// The newest open popup of a service: its window and controller.
+fn newest_popup(id: ServiceId) -> Option<(isize, ICoreWebView2Controller)> {
+    let hwnd = POPUP_ORDER.with(|order| {
+        order
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(_, owner)| *owner == id)
+            .map(|(hwnd, _)| *hwnd)
+    })?;
+    let controller = POPUPS.with(|p| p.borrow().get(&hwnd).cloned())?;
+    Some((hwnd, controller))
 }
 
 fn key_is_down(vk: u16) -> bool {
@@ -1448,6 +1563,16 @@ fn make_new_window_handler(
                                     let _ = args_for_cb.SetNewWindow(&popup_wv);
                                     let _ = args_for_cb.SetHandled(true);
                                 }
+                                let _ = install_popup_fill_accelerator(
+                                    &controller,
+                                    popup_ctx.id,
+                                    popup_ctx.on_event.clone(),
+                                );
+                                POPUP_ORDER.with(|order| {
+                                    order
+                                        .borrow_mut()
+                                        .push((popup_hwnd.0 as isize, popup_ctx.id));
+                                });
                                 POPUPS.with(|p| {
                                     p.borrow_mut().insert(popup_hwnd.0 as isize, controller);
                                 });
@@ -1528,6 +1653,7 @@ unsafe extern "system" fn popup_wnd_proc(
             }
         }
         WM_DESTROY => {
+            POPUP_ORDER.with(|order| order.borrow_mut().retain(|(h, _)| *h != hwnd.0 as isize));
             POPUPS.with(|p| {
                 if let Some(controller) = p.borrow_mut().remove(&(hwnd.0 as isize)) {
                     // SAFETY: closing the popup's controller on popup destroy.
