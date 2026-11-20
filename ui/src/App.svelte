@@ -2817,14 +2817,26 @@
     }
   }
   .fillbar button {
-    padding: 4px 12px;
+    padding: 5px 12px;
+    border: 0;
     border-radius: 7px;
+    box-shadow: none;
+    font: inherit;
+    cursor: pointer;
   }
   .fillbar button.primary {
     display: inline-flex;
     align-items: center;
     gap: 8px;
     font-weight: 600;
+    transition: background-color 0.12s;
+  }
+  .fillbar button.primary:hover {
+    background: var(--accent-strong);
+  }
+  .fillbar button:focus-visible {
+    outline: none;
+    box-shadow: var(--ring);
   }
   .fillbar kbd {
     font: inherit;
@@ -2836,7 +2848,6 @@
   }
   .fillbar .fillbar-close {
     background: transparent;
-    border-color: transparent;
     color: var(--muted);
     font-size: 18px;
     line-height: 1;
