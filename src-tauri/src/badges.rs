@@ -29,11 +29,13 @@ pub fn overlay_size_for_scale(scale: f64) -> u32 {
     }
 }
 
-/// Format the main window title per SPEC "Badge display".
+/// Format the main window title per SPEC "Badge display". `always_show_service` (the
+/// "show service in window title" setting) names the active service even with nothing unread.
 pub fn format_window_title(
     total_direct: u32,
     active_service_name: Option<&str>,
     dialog_title: Option<&str>,
+    always_show_service: bool,
 ) -> String {
     let prefix = if total_direct > 0 {
         format!("({total_direct}) Pingilot")
@@ -45,7 +47,7 @@ pub fn format_window_title(
         dialog_title.map(str::trim).filter(|s| !s.is_empty()),
     ) {
         (Some(svc), Some(dlg)) => format!("{prefix}: {svc}, {dlg}"),
-        (Some(svc), None) if total_direct > 0 => format!("{prefix}: {svc}"),
+        (Some(svc), None) if total_direct > 0 || always_show_service => format!("{prefix}: {svc}"),
         _ => prefix,
     }
 }
@@ -276,10 +278,12 @@ pub fn sync_shell_badges(app: &AppHandle) {
             .map(|s| s.name.clone())
     });
     let dialog_title = active_id.and_then(|id| state.runtime(id).dialog_title);
+    let always_show_service = state.read_config().settings.window_title_follows_service;
     let title = format_window_title(
         total.direct,
         active_name.as_deref(),
         dialog_title.as_deref(),
+        always_show_service,
     );
 
     if let Some(window) = app.get_window(crate::app::MAIN_WINDOW) {
@@ -357,16 +361,24 @@ mod tests {
 
     #[test]
     fn window_title_and_tray_tooltip_match_spec() {
-        assert_eq!(format_window_title(0, None, None), "Pingilot");
-        assert_eq!(format_window_title(0, Some("WhatsApp"), None), "Pingilot");
+        assert_eq!(format_window_title(0, None, None, false), "Pingilot");
         assert_eq!(
-            format_window_title(5, Some("WhatsApp"), Some("Alice")),
+            format_window_title(0, Some("WhatsApp"), None, false),
+            "Pingilot"
+        );
+        assert_eq!(
+            format_window_title(5, Some("WhatsApp"), Some("Alice"), false),
             "(5) Pingilot: WhatsApp, Alice"
         );
         assert_eq!(
-            format_window_title(2, Some("Slack"), None),
+            format_window_title(2, Some("Slack"), None, false),
             "(2) Pingilot: Slack"
         );
+        assert_eq!(
+            format_window_title(0, Some("Slack"), None, true),
+            "Pingilot: Slack"
+        );
+        assert_eq!(format_window_title(0, None, None, true), "Pingilot");
         assert_eq!(tray_tooltip(Unread::ZERO), "Pingilot");
         assert_eq!(
             tray_tooltip(Unread {

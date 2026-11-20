@@ -252,6 +252,29 @@ pub enum LinkHandling {
     Default,
     AlwaysInternal,
     AlwaysExternal,
+    /// Never open an in-app pop-up window (sign-in popups excepted); links to
+    /// other sites still go to the system browser.
+    BlockPopups,
+}
+
+/// "Open links matching this pattern in this service."
+/// See `navigation::validate_link_pattern` for the pattern syntax.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkRule {
+    pub pattern: String,
+    pub service_id: ServiceId,
+}
+
+pub const MAX_LINK_RULES: usize = 100;
+
+/// Where downloads go and what happens when they finish.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Downloads {
+    /// `None` = ask every time (the WebView2 default).
+    pub dir: Option<PathBuf>,
+    pub open_folder_on_finish: bool,
+    pub open_file_on_finish: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -271,6 +294,18 @@ pub struct Settings {
     pub badge_style: BadgeStyle,
     pub flash_taskbar: bool,
     pub onepassword: OnePassword,
+    /// Used when a service's own `links` is `Default`.
+    pub default_links: LinkHandling,
+    /// First matching rule wins.
+    pub link_rules: Vec<LinkRule>,
+    /// Ask before quitting with Ctrl+Q.
+    pub confirm_quit: bool,
+    pub always_on_top: bool,
+    /// `false` = tray only (no taskbar button).
+    pub show_in_taskbar: bool,
+    /// Append the active service's name to the window title.
+    pub window_title_follows_service: bool,
+    pub downloads: Downloads,
 }
 
 impl Default for Settings {
@@ -289,12 +324,39 @@ impl Default for Settings {
             badge_style: BadgeStyle::Count,
             flash_taskbar: true,
             onepassword: OnePassword::default(),
+            default_links: LinkHandling::Default,
+            link_rules: Vec::new(),
+            confirm_quit: false,
+            always_on_top: false,
+            show_in_taskbar: true,
+            window_title_follows_service: false,
+            downloads: Downloads::default(),
         }
     }
 }
 
+/// A download folder must be an absolute path on a local drive (`C:\...`),
+/// with no `..` and no UNC share. Pure string check so it also runs on Linux CI.
+pub fn download_dir_acceptable(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    drive
+        && path.len() <= 260
+        && !path.contains('\0')
+        && !path.split(['\\', '/']).any(|part| part == "..")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SettingsError {
+    #[error("link rule `{pattern}`: {reason}")]
+    LinkRule { pattern: String, reason: String },
+    #[error("at most {MAX_LINK_RULES} link rules are allowed")]
+    TooManyLinkRules,
+    #[error(r"the download folder must be a local absolute path such as C:\Users\you\Downloads")]
+    DownloadDir,
     #[error("the suspend delay must be between 1 minute and 24 hours")]
     SuspendRange,
     #[error("the hibernate delay must be at least the suspend delay and at most 7 days")]
@@ -329,6 +391,23 @@ impl Settings {
             && !crate::credentials::op_path_acceptable(&path.to_string_lossy())
         {
             return Err(SettingsError::OnePasswordPath);
+        }
+        if self.link_rules.len() > MAX_LINK_RULES {
+            return Err(SettingsError::TooManyLinkRules);
+        }
+        for rule in &mut self.link_rules {
+            rule.pattern = rule.pattern.trim().to_string();
+            crate::navigation::validate_link_pattern(&rule.pattern).map_err(|reason| {
+                SettingsError::LinkRule {
+                    pattern: rule.pattern.clone(),
+                    reason,
+                }
+            })?;
+        }
+        if let Some(dir) = &self.downloads.dir
+            && !download_dir_acceptable(&dir.to_string_lossy())
+        {
+            return Err(SettingsError::DownloadDir);
         }
         self.global_hotkey = match self.global_hotkey.as_deref().map(str::trim) {
             None | Some("") => None,
@@ -549,6 +628,67 @@ mod tests {
         config.services.push(slack);
         config.workspaces.push(ws);
         config
+    }
+
+    #[test]
+    fn old_configs_get_the_new_settings_defaults() {
+        let config = migrate(serde_json::json!({ "settings": { "theme": "dark" } })).unwrap();
+        let s = &config.settings;
+        assert_eq!(s.default_links, LinkHandling::Default);
+        assert!(s.link_rules.is_empty() && !s.confirm_quit && !s.always_on_top);
+        assert!(s.show_in_taskbar && !s.window_title_follows_service);
+        assert_eq!(s.downloads, Downloads::default());
+    }
+
+    #[test]
+    fn link_rules_and_download_dir_are_validated() {
+        let rule = |pattern: &str| LinkRule {
+            pattern: pattern.into(),
+            service_id: Uuid::from_u128(7),
+        };
+        let with_rules = |rules: Vec<LinkRule>| Settings {
+            link_rules: rules,
+            ..Settings::default()
+        };
+        let ok = with_rules(vec![rule("  https://*.slack.com  ")])
+            .validated()
+            .unwrap();
+        assert_eq!(ok.link_rules[0].pattern, "https://*.slack.com");
+        assert!(matches!(
+            with_rules(vec![rule("https://*")]).validated(),
+            Err(SettingsError::LinkRule { .. })
+        ));
+        let many = (0..=MAX_LINK_RULES)
+            .map(|i| rule(&format!("https://h{i}.example.com")))
+            .collect();
+        assert_eq!(
+            with_rules(many).validated(),
+            Err(SettingsError::TooManyLinkRules)
+        );
+
+        let dir = |path: &str| Settings {
+            downloads: Downloads {
+                dir: Some(PathBuf::from(path)),
+                ..Downloads::default()
+            },
+            ..Settings::default()
+        };
+        assert!(dir(r"M:\Downloads").validated().is_ok());
+        assert!(dir("D:/files").validated().is_ok());
+        for bad in [
+            "",
+            "Downloads",
+            r"\server\share",
+            r"C:\..",
+            "C:",
+            "/home/me",
+        ] {
+            assert_eq!(
+                dir(bad).validated(),
+                Err(SettingsError::DownloadDir),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

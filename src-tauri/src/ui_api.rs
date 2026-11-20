@@ -48,6 +48,12 @@ pub fn rank_services(query: String, candidates: Vec<SwitcherCandidate>) -> Vec<S
     pingilot_core::switcher::rank(&query, &candidates)
 }
 
+/// The quit confirmation's OK button.
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    crate::app::quit_app(&app);
+}
+
 /// The sidebar finished its first render (cold-start span ends here).
 #[tauri::command]
 pub fn ui_ready() {

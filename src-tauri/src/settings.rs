@@ -41,14 +41,49 @@ pub fn apply(app: &AppHandle, incoming: Settings) -> Result<Settings, String> {
         }
     }
 
+    let services: Vec<_> = state.read_config().services.iter().map(|s| s.id).collect();
+    let mut new = new;
+    new.link_rules
+        .retain(|rule| services.contains(&rule.service_id));
+
     state.write_config(|config| config.settings = new.clone());
     set_fill_shortcut(new.onepassword.enabled);
+    apply_window_options(app, &new);
+    if new.window_title_follows_service != current.window_title_follows_service {
+        crate::badges::sync_shell_badges(app);
+    }
 
     if new.theme != current.theme {
         apply_theme(app, new.theme);
     }
     let _ = app.emit("settings-changed", ());
     Ok(new)
+}
+
+/// Tell the WebView2 host where downloads go.
+pub fn apply_download_prefs(settings: &Settings) {
+    #[cfg(windows)]
+    pingilot_win::host::set_download_prefs(
+        settings.downloads.dir.clone(),
+        settings.downloads.open_folder_on_finish,
+        settings.downloads.open_file_on_finish,
+    );
+    #[cfg(not(windows))]
+    let _ = settings;
+}
+
+/// Always on top and the taskbar button. Safe to call repeatedly.
+pub fn apply_window_options(app: &AppHandle, settings: &Settings) {
+    apply_download_prefs(settings);
+    let Some(window) = app.get_window(crate::app::MAIN_WINDOW) else {
+        return;
+    };
+    if let Err(err) = window.set_always_on_top(settings.always_on_top) {
+        tracing::warn!(?err, "could not change always on top");
+    }
+    if let Err(err) = window.set_skip_taskbar(!settings.show_in_taskbar) {
+        tracing::warn!(?err, "could not change the taskbar button");
+    }
 }
 
 /// `Ctrl+\` is only taken from pages while 1Password fill is on.

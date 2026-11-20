@@ -69,6 +69,7 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         )
     };
     crate::settings::apply_theme(app, theme);
+    crate::settings::apply_window_options(app, &app.state::<AppState>().read_config().settings);
     crate::settings::set_fill_shortcut(
         app.state::<AppState>()
             .read_config()
@@ -106,10 +107,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show_hide" => toggle_main(app),
-            "quit" => {
-                let _ = app.save_window_state(WINDOW_STATE_FLAGS);
-                app.exit(0);
-            }
+            "quit" => quit_app(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -223,6 +221,26 @@ fn watch_layout(window: &tauri::window::Window) {
         }
         _ => {}
     });
+}
+
+/// Save the window state and exit. The tray's Quit and the confirm dialog both end here.
+pub fn quit_app(app: &AppHandle) {
+    let _ = app.save_window_state(WINDOW_STATE_FLAGS);
+    app.exit(0);
+}
+
+/// `Ctrl+Q`: quit now, or bring the window forward and let the sidebar ask first.
+pub fn request_quit(app: &AppHandle) {
+    let confirm = app.state::<AppState>().read_config().settings.confirm_quit;
+    if !confirm {
+        quit_app(app);
+        return;
+    }
+    focus_main(app);
+    if let Some(sidebar) = app.get_webview(SIDEBAR_WEBVIEW) {
+        let _ = sidebar.set_focus();
+    }
+    let _ = tauri::Emitter::emit(app, "shortcut", "confirm-quit");
 }
 
 pub fn toggle_main(app: &AppHandle) {

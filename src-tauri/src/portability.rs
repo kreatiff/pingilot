@@ -298,6 +298,17 @@ pub async fn choose_config_location(app: AppHandle) -> Result<Option<String>, St
     Ok(picked.map(|p| p.display().to_string()))
 }
 
+/// Pick the folder downloads are saved to. Returns it without saving the setting.
+#[tauri::command]
+pub async fn choose_download_folder(app: AppHandle) -> Result<Option<String>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .blocking_pick_folder()
+        .and_then(|p| p.into_path().ok());
+    Ok(picked.map(|p| p.display().to_string()))
+}
+
 /// Move the config to `path` (`None` = back to the default location). Refuses to overwrite a
 /// file at `path`; going back to the default sets an existing default file aside instead.
 #[tauri::command]

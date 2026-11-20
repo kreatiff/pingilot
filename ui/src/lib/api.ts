@@ -287,7 +287,7 @@ export async function onM3Events(
 }
 
 /** A keyboard shortcut the Rust side ran that needs the sidebar's help. */
-export type ShortcutKind = 'quick-switcher' | 'settings' | 'activated';
+export type ShortcutKind = 'quick-switcher' | 'settings' | 'activated' | 'confirm-quit';
 
 export async function onShortcut(handler: (kind: ShortcutKind) => void): Promise<UnlistenFn> {
   return listen<ShortcutKind>('shortcut', (event) => handler(event.payload));
@@ -341,6 +341,20 @@ export async function updateServiceAppearance(
 export type ThemeSetting = 'system' | 'light' | 'dark';
 export type BatterySaverSetting = 'off' | 'on' | 'on_battery';
 export type BadgeStyleSetting = 'count' | 'dot';
+export type LinkHandlingSetting = 'default' | 'always_internal' | 'always_external' | 'block_popups';
+
+/** Open links matching `pattern` (`https://*.slack.com`) in the service `service_id`. */
+export interface LinkRule {
+  pattern: string;
+  service_id: string;
+}
+
+export interface DownloadsSetting {
+  /** null = ask every time. */
+  dir: string | null;
+  open_folder_on_finish: boolean;
+  open_file_on_finish: boolean;
+}
 
 /** Mirrors `pingilot_core::config::Settings` (snake_case, as serialized). */
 export interface AppSettings {
@@ -357,6 +371,13 @@ export interface AppSettings {
   badge_style: BadgeStyleSetting;
   flash_taskbar: boolean;
   onepassword: OnePasswordSettings;
+  default_links: LinkHandlingSetting;
+  link_rules: LinkRule[];
+  confirm_quit: boolean;
+  always_on_top: boolean;
+  show_in_taskbar: boolean;
+  window_title_follows_service: boolean;
+  downloads: DownloadsSetting;
 }
 
 export interface OnePasswordSettings {
@@ -488,6 +509,16 @@ export async function applyImport(selection: ImportSelection): Promise<ImportRes
 
 export async function chooseConfigLocation(): Promise<string | null> {
   return invoke<string | null>('choose_config_location');
+}
+
+/** Native folder picker for the download folder; null when cancelled. */
+export async function chooseDownloadFolder(): Promise<string | null> {
+  return invoke<string | null>('choose_download_folder');
+}
+
+/** The quit confirmation's OK button. */
+export async function quitApp(): Promise<void> {
+  await invoke('quit_app');
 }
 
 /** Move the config file; a null path goes back to the default location. */

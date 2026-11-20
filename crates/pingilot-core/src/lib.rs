@@ -10,6 +10,7 @@ pub mod badges;
 pub mod bridge;
 pub mod config;
 pub mod credentials;
+pub mod downloads;
 pub mod host;
 pub mod lifecycle;
 pub mod navigation;

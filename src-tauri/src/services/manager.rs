@@ -49,6 +49,11 @@ pub struct ServiceManager<H: WebviewHost> {
     notify: NotificationManager,
     pending_toasts: Vec<(u64, ServiceId, ToastSpec)>,
     pending_external_urls: Vec<String>,
+    /// Links a rule sent to a service: (target, url). Drained by the runtime, which
+    /// activates the target and loads the url there.
+    pending_link_routes: Vec<(ServiceId, String)>,
+    /// Url a not-yet-loaded service should start on instead of its own address (one use).
+    start_url_override: std::cell::RefCell<std::collections::BTreeMap<ServiceId, String>>,
     pending_prompts: Vec<PendingPermissionPrompt>,
     pending_taskbar_flashes: u32,
     res: resource::ResourceState,
@@ -69,6 +74,8 @@ impl<H: WebviewHost> ServiceManager<H> {
             notify: NotificationManager::new(),
             pending_toasts: Vec::new(),
             pending_external_urls: Vec::new(),
+            pending_link_routes: Vec::new(),
+            start_url_override: Default::default(),
             pending_prompts: Vec::new(),
             pending_taskbar_flashes: 0,
             res: resource::ResourceState::default(),
@@ -87,6 +94,47 @@ impl<H: WebviewHost> ServiceManager<H> {
 
     pub fn drain_external_urls(&mut self) -> Vec<String> {
         std::mem::take(&mut self.pending_external_urls)
+    }
+
+    pub fn drain_link_routes(&mut self) -> Vec<(ServiceId, String)> {
+        std::mem::take(&mut self.pending_link_routes)
+    }
+
+    /// The service a link rule sends `url` to: the first matching rule whose service
+    /// still exists and is enabled. Only web links are routed.
+    fn link_rule_target(&self, state: &AppState, url: &str) -> Option<ServiceId> {
+        if !url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
+            return None;
+        }
+        let config = state.read_config();
+        config
+            .settings
+            .link_rules
+            .iter()
+            .filter(|rule| pingilot_core::navigation::link_rule_matches(&rule.pattern, url))
+            .map(|rule| rule.service_id)
+            .find(|target| config.services.iter().any(|s| s.id == *target && s.enabled))
+    }
+
+    /// Show `target` and load `url` in it: navigate when it already has a webview,
+    /// otherwise make the new webview start on `url`.
+    pub fn open_link_in_service(
+        &mut self,
+        state: &AppState,
+        target: ServiceId,
+        url: &str,
+        on_event: HostEventSink,
+    ) {
+        let has_webview = state.lifecycle(target).has_webview();
+        if !has_webview {
+            self.start_url_override
+                .borrow_mut()
+                .insert(target, url.to_string());
+        }
+        self.activate(state, target, on_event);
+        if has_webview && let Err(err) = self.host.navigate(target, url) {
+            tracing::warn!(?err, "ServiceManager: could not load a routed link");
+        }
     }
 
     pub fn drain_prompts(&mut self) -> Vec<PendingPermissionPrompt> {
@@ -359,7 +407,11 @@ impl<H: WebviewHost> ServiceManager<H> {
                 Vec::new()
             }
             HostEvent::ExternalNavigationRequested { uri } => {
-                if let Some(scheme) = allowed_external_scheme(&uri) {
+                if let Some(target) = self.link_rule_target(state, &uri) {
+                    // Never log the link itself (it can carry a query string).
+                    tracing::debug!(?id, ?target, "nav: link routed by a rule");
+                    self.pending_link_routes.push((target, uri));
+                } else if let Some(scheme) = allowed_external_scheme(&uri) {
                     tracing::debug!(?id, scheme = %scheme, "nav: external open queued");
                     self.pending_external_urls.push(uri);
                 } else {
@@ -630,8 +682,9 @@ impl<H: WebviewHost> ServiceManager<H> {
         let config = state.read_config();
         let service = config.services.iter().find(|s| s.id == id)?;
         let recipe = state.recipes().get(&service.recipe_id);
+        let start_url = self.start_url_override.borrow_mut().remove(&id);
         Some(WebviewSpec {
-            url: service.url.clone(),
+            url: start_url.unwrap_or_else(|| service.url.clone()),
             profile_name: service.profile_name(),
             user_agent: crate::recipes::effective_user_agent(recipe, service),
             init_scripts: crate::recipes::assemble_init_scripts(
@@ -644,7 +697,10 @@ impl<H: WebviewHost> ServiceManager<H> {
             bounds: self.service_bounds(),
             notifications_enabled: service.notifications.enabled,
             permissions: service.permissions.clone(),
-            links: service.links,
+            links: pingilot_core::navigation::effective_links(
+                service.links,
+                config.settings.default_links,
+            ),
             internal_hosts: recipe
                 .and_then(|r| r.manifest.pingilot.as_ref())
                 .map(|p| p.internal_hosts.clone())
@@ -783,6 +839,17 @@ pub mod runtime {
             if let Err(err) = app_handle.opener().open_url(&uri, None::<&str>) {
                 tracing::warn!(?err, "runtime: failed to open external url");
             }
+        }
+        let routes = with_manager(|m| m.drain_link_routes()).unwrap_or_default();
+        if !routes.is_empty() {
+            let state = app_handle.state::<AppState>();
+            for (target, url) in routes {
+                let sink = event_sink(app_handle.clone());
+                with_manager(|m| m.open_link_in_service(&state, target, &url, sink));
+                // The rail follows the active service on this event.
+                let _ = app_handle.emit("service-activated", target);
+            }
+            crate::badges::sync_shell_badges(app_handle);
         }
     }
 
@@ -936,6 +1003,7 @@ pub mod runtime {
                 let _ = app_handle.emit("dnd-changed", dnd);
             }
             Some(UiShortcut::FillLogin(id)) => fill_flow::request_fill(app_handle, id),
+            Some(UiShortcut::Quit) => crate::app::request_quit(app_handle),
             None => {}
         }
     }
@@ -1807,6 +1875,117 @@ mod tests {
         assert_eq!(
             manager.drain_external_urls(),
             vec!["https://external.example/docs".to_string()]
+        );
+    }
+
+    use pingilot_core::config::LinkRule;
+
+    #[test]
+    fn a_matching_rule_routes_the_link_to_its_service_instead_of_the_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let (a, b) = (service(true), service(true));
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = vec![a.id, b.id];
+            cfg.workspaces.push(ws);
+            cfg.services.extend([a.clone(), b.clone()]);
+            cfg.settings.link_rules = vec![LinkRule {
+                pattern: "https://*.slack.com".into(),
+                service_id: b.id,
+            }];
+            pingilot_core::config::save(&path, &cfg).unwrap();
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+        manager.activate(&state, a.id, no_sink());
+
+        let link = |uri: &str| HostEvent::ExternalNavigationRequested { uri: uri.into() };
+        manager.handle_host_event(&state, a.id, link("https://acme.slack.com/archives/C1"));
+        manager.handle_host_event(&state, a.id, link("https://other.example/page"));
+        manager.handle_host_event(&state, a.id, link("mailto:a@slack.com"));
+
+        assert_eq!(
+            manager.drain_link_routes(),
+            vec![(b.id, "https://acme.slack.com/archives/C1".to_string())]
+        );
+        assert_eq!(
+            manager.drain_external_urls(),
+            vec![
+                "https://other.example/page".to_string(),
+                "mailto:a@slack.com".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn rules_for_removed_or_disabled_services_fall_back_to_the_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let (a, mut b) = (service(true), service(true));
+        b.enabled = false;
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = vec![a.id, b.id];
+            cfg.workspaces.push(ws);
+            cfg.services.extend([a.clone(), b.clone()]);
+            cfg.settings.link_rules = vec![
+                LinkRule {
+                    pattern: "https://*.example.com".into(),
+                    service_id: b.id,
+                },
+                LinkRule {
+                    pattern: "https://*.example.com".into(),
+                    service_id: uuid::Uuid::from_u128(99),
+                },
+            ];
+            pingilot_core::config::save(&path, &cfg).unwrap();
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+        manager.handle_host_event(
+            &state,
+            a.id,
+            HostEvent::ExternalNavigationRequested {
+                uri: "https://x.example.com/".into(),
+            },
+        );
+        assert!(manager.drain_link_routes().is_empty());
+        assert_eq!(manager.drain_external_urls().len(), 1);
+    }
+
+    #[test]
+    fn a_routed_link_starts_an_unloaded_service_on_that_url_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let a = service(true);
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = vec![a.id];
+            cfg.workspaces.push(ws);
+            cfg.services.push(a.clone());
+            pingilot_core::config::save(&path, &cfg).unwrap();
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+        manager.open_link_in_service(&state, a.id, "https://x.example.com/deep", no_sink());
+        let created: Vec<_> = manager
+            .host
+            .calls
+            .iter()
+            .filter_map(|c| match c {
+                HostCall::Create(_, spec) => Some(spec.url.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(created, vec!["https://x.example.com/deep".to_string()]);
+        assert_eq!(
+            manager.spec_for(&state, a.id, true).unwrap().url,
+            a.url,
+            "the override is used once"
         );
     }
 }

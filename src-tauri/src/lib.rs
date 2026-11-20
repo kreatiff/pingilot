@@ -51,6 +51,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ui_api::app_info,
             ui_api::ui_ready,
+            ui_api::quit_app,
             ui_api::rank_services,
             ui_api::list_services,
             ui_api::list_recipes,
@@ -89,6 +90,7 @@ pub fn run() {
             portability::cancel_import,
             portability::apply_import,
             portability::choose_config_location,
+            portability::choose_download_folder,
             portability::set_config_location,
             ui_api::reorder_service,
             ui_api::remove_service,

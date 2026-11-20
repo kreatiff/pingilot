@@ -236,7 +236,7 @@ pub struct ServiceConfig {
     pub custom_js: Option<String>,
     pub zoom: f64,                    // 1.0 = 100%
     pub permissions: BTreeMap<PermissionKind, Decision>, // Allow | Deny
-    pub links: LinkHandling,          // Default | AlwaysInternal | AlwaysExternal
+    pub links: LinkHandling,          // Default | AlwaysInternal | AlwaysExternal | BlockPopups
     pub autofill: bool,               // 1Password fill bar and Ctrl+\, default true
 }
 
@@ -252,6 +252,14 @@ pub struct Settings {
     pub badge_style: BadgeStyle,      // Count | Dot
     pub flash_taskbar: bool,          // default true
     pub onepassword: OnePassword,     // enabled, op_path, account_id, submit_after_fill
+    // Added in M5.1 (docs/plans/M5.1.md)
+    pub default_links: LinkHandling,  // used when a service's `links` is Default
+    pub link_rules: Vec<LinkRule>,    // { pattern, service_id }, first match wins, max 100
+    pub confirm_quit: bool,           // ask before Ctrl+Q quits, default false
+    pub always_on_top: bool,          // default false
+    pub show_in_taskbar: bool,        // false = tray only, default true
+    pub window_title_follows_service: bool, // default false
+    pub downloads: Downloads,         // dir: Option<PathBuf> (None = ask), open_folder_on_finish, open_file_on_finish
 }
 ```
 
@@ -533,8 +541,12 @@ Set `SavesInProfile` to false where the runtime supports it. A Settings page lis
 | URL matches | Result |
 | --- | --- |
 | `authPopupHosts` (recipe) or the default list: `accounts.google.com`, `login.microsoftonline.com`, `login.live.com`, `appleid.apple.com`, `github.com/login`, `*.okta.com` | Popup window in the same environment and profile, set as the request's `NewWindow` so `window.opener` works (Tauri `on_new_window` with `NewWindowResponse::Create`) |
-| `internalHosts` (recipe) or the service's own host | Popup window in the same profile, unless `links` is `AlwaysExternal` |
-| anything else | Default browser via `tauri-plugin-opener`, unless `links` is `AlwaysInternal` |
+| `internalHosts` (recipe) or the service's own host | Popup window in the same profile, unless the effective `links` is `AlwaysExternal` (opens in the default browser) or `BlockPopups` (blocked) |
+| anything else | Default browser via `tauri-plugin-opener`, unless the effective `links` is `AlwaysInternal` |
+
+The effective `links` is the service's own value, or `Settings.default_links` when the service's is `Default`. `BlockPopups` never blocks the auth popups above, because sign-in would break, and never blocks links to other sites (those still go to the default browser).
+
+**Link rules** (`Settings.link_rules`, Settings > Links). Before a link is handed to the default browser, the manager checks the rules in order. The first rule whose pattern matches and whose service still exists and is enabled wins: that service is activated and loads the URL (a service with no webview starts on it). A pattern is `http://` or `https://`, a host where `*` matches any characters except `/`, then an optional path where `*` matches anything; no path matches every path; a port in the pattern must match, otherwise any port does. The host must keep a letter or digit and a dot (or be written out as `localhost`), so a rule cannot capture every link. Only `http` and `https` links are routed. Rules for removed services are dropped when settings are saved. The link itself is never logged.
 
 `authPopupReturnsToService` (recipe, default false; set for Gmail, Google Calendar and Google Chat): when an auth popup navigates to the service's own host (Google's "Sign in" link ends on `mail.google.com`), the host cancels that navigation, closes the popup and loads the URL in the service webview, so the signed-in app appears in the service instead of a stray window. Leave it off for OAuth popups that talk to `window.opener`.
 
@@ -544,7 +556,7 @@ Set `SavesInProfile` to false where the runtime supports it. A Settings page lis
 - Hand `mailto:`, `tel:`, `msteams:`, `slack:`, `zoommtg:` and other app schemes to the OS, then cancel.
 - Cancel `file:`, `data:` and `javascript:` at the top level.
 
-Downloads use WebView2's default download UI in v1.
+**Downloads** use WebView2's default download UI until the user picks a folder in Settings > General. With a folder set (`Settings.downloads.dir`, an absolute local path with no `..` and no UNC share), `DownloadStarting` saves there without asking: the suggested name is reduced to a safe file name (no folders, no characters Windows rejects, no device names such as `CON`) and a number is added (`name (2).ext`) rather than overwriting. If the folder cannot be created, WebView2's own dialog takes over. "Show in folder" and "Open file" run when the download completes; only documents, images, audio, video and archives are ever opened (`pingilot_core::downloads::safe_to_open`), never programs or scripts, because a page chooses the file name. Paths are never logged.
 
 **User agent**
 
@@ -659,7 +671,8 @@ The Svelte UI webview fills the whole window and sits under the service webviews
 | --- | --- |
 | Add service | Searchable recipe grid, then a form: name, team id with prefix and suffix, custom URL, workspace, notifications on or off |
 | Service settings | All `ServiceConfig` fields, plus stored permission decisions with Reset |
-| Settings: General | Start minimized, close to tray, autostart, theme, global hotkey |
+| Settings: General | Start minimized, close to tray, autostart, theme, global hotkey, show in taskbar, always on top, service name in the window title, ask before quitting, download folder and what to do when a download finishes, config export and import |
+| Settings: Links | Default pop-up and link handling, link rules (pattern to service) |
 | Settings: Notifications | Do-not-disturb schedule, flash taskbar |
 | Settings: Performance | Suspend and unload defaults, battery saver, memory cap, diagnostics table |
 | Settings: Recipes | Installed recipes with versions and source, Open recipes folder |
@@ -680,6 +693,7 @@ The Svelte UI webview fills the whole window and sits under the service webviews
 | Ctrl+=, Ctrl+-, Ctrl+0 | Zoom the service, saved per service |
 | Ctrl+Shift+M | Toggle do not disturb |
 | Ctrl+, | Settings |
+| Ctrl+Q | Quit Pingilot, after a confirmation when "Ask before quitting" is on (the tray's Quit never asks) |
 | Ctrl+Alt+Space (global, configurable) | Show or hide Pingilot |
 | F12 (debug builds) | DevTools for the active service |
 | Ctrl+\\ | Fill login or one-time code from 1Password (same shortcut as 1Password in browsers) |
@@ -793,6 +807,8 @@ Scheduler, memory target, suspend, battery-saver duty cycle, unload, watchdog, c
 
 ### M5: Polish and packaging
 
+Settings and link-handling gaps found afterwards (default link handling, link rules, downloads folder, quit confirmation, window options) are tracked in `docs/plans/M5.1.md`; they do not change M5's acceptance boxes.
+
 Workspaces, quick switcher, all shortcuts, theme, settings pages, About and licenses, autostart, global hotkey, NSIS installer with the WebView2 bootstrapper and an AUMID shortcut, and CI on `windows-latest` (fmt, clippy, tests, `cargo deny`, installer build).
 
 - [ ] Every shortcut works while focus is inside a service page.
@@ -902,6 +918,10 @@ The name is settled: Pingilot. Confirm the identifier before the first installer
 | macOS and Linux | Not in v1. Keep the `Platform` trait clean | v2 |
 | Remote recipe catalog and updates | None. Manual import only | v2 |
 | Other password managers | 1Password only. Bitwarden CLI next, behind CredentialProvider | v1.1 |
+| Spell checker | Whatever WebView2 does by default. Spike first: find the API (profile or browser argument) and its languages, record it in `docs/decisions/0003-spellcheck.md` | M5.1 |
+| Hardware acceleration and media keys toggles | Browser arguments on the Tauri window builder, applied at launch (relaunch needed). Machine-specific settings | M5.1-D |
+| Global proxy | None. WebView2 shares one environment, so it can only be global, never per service | v1.1 |
+| Density, rail position, address bar | Not planned | Only if wanted |
 
 **Risks**
 

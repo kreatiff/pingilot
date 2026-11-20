@@ -63,3 +63,12 @@ body {
 button {
   -webkit-tap-highlight-color: transparent;
 }
+
+/* Settings > Links: a pattern box that takes the spare width, then service and button. */
+.rule-row {
+  margin-bottom: 0.4rem;
+}
+.rule-row input[type='text'] {
+  flex: 1;
+  min-width: 0;
+}

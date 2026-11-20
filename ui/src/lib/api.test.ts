@@ -16,6 +16,7 @@ import {
   addCustomService,
   addService,
   appInfo,
+  chooseDownloadFolder,
   getDiagnostics,
   getDnd,
   getServiceSettings,
@@ -25,6 +26,7 @@ import {
   onBrowserProcessExited,
   onM3Events,
   onServiceEvents,
+  quitApp,
   reloadService,
   resetServicePermissions,
   respondPermissionPrompt,
@@ -244,5 +246,17 @@ describe('ui api wrappers', () => {
     expect(listenMock).toHaveBeenCalledWith('browser-process-exited', cb);
     unlisten();
     expect(un).toHaveBeenCalledOnce();
+  });
+
+  it('download folder picker and quit call their commands', async () => {
+    invokeMock.mockResolvedValueOnce('M:\Downloads');
+    expect(await chooseDownloadFolder()).toBe('M:\Downloads');
+    expect(invokeMock).toHaveBeenCalledWith('choose_download_folder');
+    invokeMock.mockResolvedValueOnce(null);
+    expect(await chooseDownloadFolder()).toBeNull();
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await quitApp();
+    expect(invokeMock).toHaveBeenCalledWith('quit_app');
   });
 });

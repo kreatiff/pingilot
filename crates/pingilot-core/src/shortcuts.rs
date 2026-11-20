@@ -17,6 +17,7 @@ mod vk {
     pub const KEY_9: u32 = 0x39;
     pub const KEY_K: u32 = 0x4B;
     pub const KEY_M: u32 = 0x4D;
+    pub const KEY_Q: u32 = 0x51;
     pub const KEY_R: u32 = 0x52;
     pub const NUMPAD_0: u32 = 0x60;
     pub const NUMPAD_ADD: u32 = 0x6B;
@@ -50,6 +51,8 @@ pub enum Shortcut {
     DevTools,
     /// `Ctrl+\`: the 1Password fill action.
     FillOnePassword,
+    /// `Ctrl+Q`: quit (after a confirmation when the setting is on).
+    Quit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -95,6 +98,7 @@ pub fn from_key(vk: u32, m: Modifiers, debug_build: bool) -> Option<Shortcut> {
         (vk::OEM_COMMA, Modifiers::CTRL) => Some(Shortcut::OpenSettings),
         (vk::F12, Modifiers::NONE) if debug_build => Some(Shortcut::DevTools),
         (vk::OEM_5, Modifiers::CTRL) => Some(Shortcut::FillOnePassword),
+        (vk::KEY_Q, Modifiers::CTRL) => Some(Shortcut::Quit),
         _ => None,
     }
 }
@@ -304,6 +308,9 @@ mod tests {
             (0x4D, Modifiers::CTRL_SHIFT, Some(ToggleDnd)),
             (0xBC, Modifiers::CTRL, Some(OpenSettings)),
             (0xDC, Modifiers::CTRL, Some(FillOnePassword)),
+            (0x51, Modifiers::CTRL, Some(Quit)),
+            (0x51, Modifiers::CTRL_SHIFT, None),
+            (0x51, Modifiers::NONE, None),
         ];
         for (vk, mods, want) in cases {
             assert_eq!(from_key(*vk, *mods, false), *want, "vk {vk:#x} {mods:?}");

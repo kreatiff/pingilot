@@ -26,6 +26,8 @@ pub enum UiShortcut {
     DndToggled,
     /// `Ctrl+\`: fill the login of the active service from 1Password.
     FillLogin(ServiceId),
+    /// `Ctrl+Q`: quit, asking first when the setting is on.
+    Quit,
 }
 
 impl<H: WebviewHost> ServiceManager<H> {
@@ -107,6 +109,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                 None
             }
             Shortcut::FillOnePassword => self.active_with_webview(state).map(UiShortcut::FillLogin),
+            Shortcut::Quit => Some(UiShortcut::Quit),
         }
     }
 

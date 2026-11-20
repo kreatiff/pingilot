@@ -34,6 +34,14 @@ const GENERAL_KEYS: &[(&str, &str)] = &[
     ("battery_saver", "Battery saver"),
     ("badge_style", "Badge style"),
     ("flash_taskbar", "Flash taskbar"),
+    ("default_links", "Default link handling"),
+    ("link_rules", "Link rules"),
+    ("confirm_quit", "Confirm before quitting"),
+    ("always_on_top", "Always on top"),
+    (
+        "window_title_follows_service",
+        "Show service in window title",
+    ),
 ];
 /// Settings tied to one machine; only applied when the user asks.
 const MACHINE_KEYS: &[(&str, &str)] = &[
@@ -41,6 +49,8 @@ const MACHINE_KEYS: &[(&str, &str)] = &[
     ("start_minimized", "Start hidden at sign-in"),
     ("global_hotkey", "Global hotkey"),
     ("memory_cap_mb", "Memory limit (MB)"),
+    ("show_in_taskbar", "Show in taskbar"),
+    ("downloads", "Downloads"),
 ];
 /// Never exported or imported: a runtime toggle and a local `op` path/account.
 const EXCLUDED_KEYS: &[&str] = &["dnd", "onepassword"];

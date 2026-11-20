@@ -38,6 +38,8 @@
     cancelImport,
     applyImport,
     chooseConfigLocation,
+    chooseDownloadFolder,
+    quitApp,
     setConfigLocation,
     onConfigChangedOnDisk,
     onConfigImported,
@@ -107,6 +109,7 @@
 
   const SETTINGS_TABS = [
     { id: 'general', label: 'General' },
+    { id: 'links', label: 'Links' },
     { id: 'notifications', label: 'Notifications' },
     { id: 'passwords', label: 'Passwords' },
     { id: 'performance', label: 'Performance' },
@@ -121,6 +124,9 @@
   let hotkeyError = $state<string | null>(null);
 
   let removeTarget = $state<ServiceSummary | null>(null);
+  let showQuitConfirm = $state(false);
+  let newRulePattern = $state('');
+  let newRuleService = $state('');
   let servicesEl = $state<HTMLElement | null>(null);
   let dragId = $state<string | null>(null);
   let dropIndex = $state<number | null>(null);
@@ -215,6 +221,7 @@
       permissionPrompts.length > 0 ||
       unresponsiveService !== null ||
       removeTarget !== null ||
+      showQuitConfirm ||
       importPreview !== null ||
       pickerBar !== null ||
       showSwitcher ||
@@ -253,6 +260,8 @@
         await toggleSwitcher(!showSwitcher);
       } else if (kind === 'settings') {
         await toggleSettings(true);
+      } else if (kind === 'confirm-quit') {
+        await openQuitConfirm();
       } else if (kind === 'activated') {
         // Rust already switched service and showed it; drop any open dialog.
         showAddForm = false;
@@ -320,7 +329,8 @@
   // is never dismissed by accident: it needs an explicit Allow or Deny.
   function onWindowKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.defaultPrevented || currentPrompt) return;
-    if (importPreview) void closeImport();
+    if (showQuitConfirm) void cancelQuit();
+    else if (importPreview) void closeImport();
     else if (removeTarget) void cancelRemove();
     else if (showSwitcher) void toggleSwitcher(false);
     else if (showSettings) void toggleSettings(false);
@@ -464,6 +474,66 @@
     } catch (err) {
       settingsError = String(err);
     }
+  }
+
+  // ---- Quit confirmation (Ctrl+Q with "Ask before quitting" on) -------------
+  async function openQuitConfirm() {
+    showAddForm = false;
+    settingsService = null;
+    showDiagnostics = false;
+    showSettings = false;
+    showSwitcher = false;
+    removeTarget = null;
+    showQuitConfirm = true;
+    await syncModalState();
+  }
+
+  async function cancelQuit() {
+    showQuitConfirm = false;
+    await syncModalState();
+  }
+
+  async function confirmQuit() {
+    try {
+      await quitApp();
+    } catch (err) {
+      modalError = String(err);
+    }
+  }
+
+  // ---- Settings > Links and downloads ---------------------------------------
+  async function addLinkRule() {
+    if (!settings) return;
+    const pattern = newRulePattern.trim();
+    const serviceId = newRuleService || services[0]?.id;
+    if (!pattern || !serviceId) return;
+    settings.link_rules = [...settings.link_rules, { pattern, service_id: serviceId }];
+    await saveSettings();
+    if (!settingsError) newRulePattern = '';
+  }
+
+  async function removeLinkRule(index: number) {
+    if (!settings) return;
+    settings.link_rules = settings.link_rules.filter((_, i) => i !== index);
+    await saveSettings();
+  }
+
+  async function pickDownloadFolder() {
+    if (!settings) return;
+    try {
+      const dir = await chooseDownloadFolder();
+      if (!dir) return;
+      settings.downloads.dir = dir;
+      await saveSettings();
+    } catch (err) {
+      settingsError = String(err);
+    }
+  }
+
+  async function askForDownloadFolder() {
+    if (!settings) return;
+    settings.downloads.dir = null;
+    await saveSettings();
   }
 
   async function cancelRemove() {
@@ -1256,6 +1326,25 @@
         {/each}
       </ul>
     </div>
+  {:else if showQuitConfirm}
+    <div class="add-dialog" role="alertdialog" aria-label="Quit Pingilot" data-testid="quit-dialog">
+      <div class="dialog-header">
+        <h2>Quit Pingilot?</h2>
+      </div>
+      <p class="prompt-text">
+        Every service stops and you will not get notifications until you start Pingilot again.
+        Closing the window instead keeps it running in the tray.
+      </p>
+      {#if modalError}
+        <p class="error">{modalError}</p>
+      {/if}
+      <div class="actions">
+        <button type="button" data-testid="quit-cancel" onclick={cancelQuit}>Cancel</button>
+        <button type="button" class="danger" data-testid="quit-confirm" onclick={confirmQuit}>
+          Quit
+        </button>
+      </div>
+    </div>
   {:else if removeTarget}
     <div class="add-dialog" role="alertdialog" aria-label="Remove service" data-testid="remove-dialog">
       <div class="dialog-header">
@@ -1538,6 +1627,77 @@
               <input type="checkbox" bind:checked={settings.close_to_tray} onchange={saveSettings} />
               <span>Closing the window keeps Pingilot running in the tray</span>
             </label>
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                bind:checked={settings.show_in_taskbar}
+                onchange={saveSettings}
+                data-testid="show-in-taskbar"
+              />
+              <span>Show Pingilot in the taskbar (off = tray only)</span>
+            </label>
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                bind:checked={settings.always_on_top}
+                onchange={saveSettings}
+                data-testid="always-on-top"
+              />
+              <span>Keep the window on top of other windows</span>
+            </label>
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                bind:checked={settings.window_title_follows_service}
+                onchange={saveSettings}
+              />
+              <span>Show the active service in the window title</span>
+            </label>
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                bind:checked={settings.confirm_quit}
+                onchange={saveSettings}
+                data-testid="confirm-quit"
+              />
+              <span>Ask before quitting with Ctrl+Q</span>
+            </label>
+            <div class="config-section" data-testid="downloads-section">
+              <h3>Downloads</h3>
+              <p class="meta" data-testid="download-dir">
+                {settings.downloads.dir ?? 'Ask where to save each file'}
+              </p>
+              <div class="actions config-actions">
+                <button type="button" data-testid="pick-download-dir" onclick={pickDownloadFolder}>
+                  Choose folder...
+                </button>
+                {#if settings.downloads.dir}
+                  <button type="button" onclick={askForDownloadFolder}>Ask every time</button>
+                {/if}
+              </div>
+              {#if settings.downloads.dir}
+                <label class="checkbox-row">
+                  <input
+                    type="checkbox"
+                    bind:checked={settings.downloads.open_folder_on_finish}
+                    onchange={saveSettings}
+                  />
+                  <span>Show the file in its folder when the download finishes</span>
+                </label>
+                <label class="checkbox-row">
+                  <input
+                    type="checkbox"
+                    bind:checked={settings.downloads.open_file_on_finish}
+                    onchange={saveSettings}
+                  />
+                  <span>Open the file when it finishes</span>
+                </label>
+                <p class="meta">
+                  Existing files are never overwritten. Only documents, images, audio, video and
+                  archives are opened automatically, never programs or scripts.
+                </p>
+              {/if}
+            </div>
             <div class="config-section" data-testid="config-section">
               <h3>Config file</h3>
               {#if configLocation}
@@ -1617,6 +1777,64 @@
                 <span class="error">{hotkeyError}</span>
               {/if}
             </label>
+          {:else if settingsTab === 'links'}
+            <label class="field">
+              <span>Pop-ups and links to other sites</span>
+              <select
+                bind:value={settings.default_links}
+                onchange={saveSettings}
+                data-testid="default-links"
+              >
+                <option value="default">Default: same-site pop-ups in Pingilot, other sites in your browser</option>
+                <option value="always_internal">Open everything in a Pingilot window</option>
+                <option value="always_external">Open everything in your browser</option>
+                <option value="block_popups">Block pop-up windows (other sites still open in your browser)</option>
+              </select>
+              <small>Sign-in pop-ups (Google, Microsoft, Okta...) always work.</small>
+            </label>
+            <div class="config-section" data-testid="link-rules">
+              <h3>Open links in a service</h3>
+              <p class="meta">
+                A link that would open in your browser opens in the chosen service instead. Use *
+                as a wildcard, for example https://*.slack.com or https://github.com/acme/*. The
+                first matching rule wins.
+              </p>
+              {#each settings.link_rules as rule, index (index)}
+                <div class="inline rule-row" data-testid="link-rule">
+                  <input
+                    type="text"
+                    bind:value={rule.pattern}
+                    onchange={saveSettings}
+                    aria-label="Link pattern"
+                  />
+                  <select bind:value={rule.service_id} onchange={saveSettings} aria-label="Service">
+                    {#each services as svc (svc.id)}
+                      <option value={svc.id}>{svc.name}</option>
+                    {/each}
+                  </select>
+                  <button type="button" onclick={() => removeLinkRule(index)}>Remove</button>
+                </div>
+              {/each}
+              {#if services.length > 0}
+                <div class="inline rule-row">
+                  <input
+                    type="text"
+                    placeholder="https://*.example.com"
+                    bind:value={newRulePattern}
+                    aria-label="New link pattern"
+                    data-testid="new-rule-pattern"
+                  />
+                  <select bind:value={newRuleService} aria-label="Service for the new rule">
+                    {#each services as svc (svc.id)}
+                      <option value={svc.id}>{svc.name}</option>
+                    {/each}
+                  </select>
+                  <button type="button" data-testid="add-rule" onclick={addLinkRule}>Add rule</button>
+                </div>
+              {:else}
+                <p class="meta">Add a service first.</p>
+              {/if}
+            </div>
           {:else if settingsTab === 'notifications'}
             <label class="checkbox-row">
               <input type="checkbox" bind:checked={settings.flash_taskbar} onchange={saveSettings} />

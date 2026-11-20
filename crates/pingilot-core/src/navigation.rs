@@ -132,10 +132,10 @@ pub fn classify_new_window(
         .any(|pat| url_matches_pattern(&parsed, pat));
 
     if is_internal {
-        if links == LinkHandling::AlwaysExternal {
-            NewWindowAction::OpenExternal(target_url.to_string())
-        } else {
-            NewWindowAction::InAppPopup
+        match links {
+            LinkHandling::AlwaysExternal => NewWindowAction::OpenExternal(target_url.to_string()),
+            LinkHandling::BlockPopups => NewWindowAction::Block,
+            LinkHandling::Default | LinkHandling::AlwaysInternal => NewWindowAction::InAppPopup,
         }
     } else if links == LinkHandling::AlwaysInternal {
         NewWindowAction::InAppPopup
@@ -177,6 +177,142 @@ pub fn auth_popup_landing(
     }) || recipe_internal_hosts
         .iter()
         .any(|pat| url_matches_pattern(&parsed, pat))
+}
+
+/// A service's own link setting, or the app-wide default when it says `Default`.
+pub fn effective_links(service: LinkHandling, app_default: LinkHandling) -> LinkHandling {
+    if service == LinkHandling::Default {
+        app_default
+    } else {
+        service
+    }
+}
+
+const MAX_LINK_PATTERN_CHARS: usize = 200;
+
+/// Split `scheme://host[/rest]` without parsing as a URL (patterns hold `*`).
+fn split_link_pattern(pattern: &str) -> Option<(&str, &str, &str)> {
+    let (scheme, after) = pattern.split_once("://")?;
+    let (host, rest) = match after.find('/') {
+        Some(i) => (&after[..i], &after[i..]),
+        None => (after, ""),
+    };
+    Some((scheme, host, rest))
+}
+
+/// Link-rule pattern syntax: `http://` or `https://`, a host where `*` matches any
+/// characters except `/`, then an optional path where `*` matches anything. No path (or
+/// only `/`) matches every path. Examples: `https://*.slack.com`, `https://github.com/acme/*`.
+///
+/// A rule cannot capture everything: the host must keep at least one letter or digit and a dot
+/// (or be `localhost`).
+pub fn validate_link_pattern(pattern: &str) -> Result<(), String> {
+    let bad = |reason: &str| Err(reason.to_string());
+    if pattern.is_empty() || pattern.chars().count() > MAX_LINK_PATTERN_CHARS {
+        return bad("must be 1 to 200 characters");
+    }
+    if pattern.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return bad("must not contain spaces");
+    }
+    let Some((scheme, host, _)) = split_link_pattern(pattern) else {
+        return bad("must start with http:// or https://");
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return bad("must start with http:// or https://");
+    }
+    let name = host.split(':').next().unwrap_or(host);
+    let literal: String = name.chars().filter(|c| *c != '*').collect();
+    let has_word = literal.chars().any(|c| c.is_ascii_alphanumeric());
+    // `localhost` only counts when it is written out, so `localhost*` cannot match
+    // `localhost.evil.com`.
+    let plausible = literal.contains('.') || name.eq_ignore_ascii_case("localhost");
+    if !has_word || !plausible {
+        return bad("the address must name a site, for example *.example.com");
+    }
+    if host.contains('@') {
+        return bad("the address must not contain @");
+    }
+    Ok(())
+}
+
+/// Whether `url` (an http(s) link) matches a link-rule `pattern`. Invalid patterns never match.
+pub fn link_rule_matches(pattern: &str, url: &str) -> bool {
+    if validate_link_pattern(pattern).is_err() {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    let Some((scheme, host_pat, path_pat)) = split_link_pattern(pattern) else {
+        return false;
+    };
+    if !parsed.scheme().eq_ignore_ascii_case(scheme) {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_port = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    };
+    let host_ok = if host_pat.contains(':') {
+        glob_match(
+            &host_pat.to_ascii_lowercase(),
+            &host_port.to_ascii_lowercase(),
+        )
+    } else {
+        // Without a port in the pattern, any port matches.
+        glob_match(&host_pat.to_ascii_lowercase(), &host.to_ascii_lowercase())
+    };
+    if !host_ok {
+        return false;
+    }
+    if path_pat.is_empty() || path_pat == "/" {
+        return true;
+    }
+    let mut path = parsed.path().to_string();
+    if let Some(query) = parsed.query() {
+        path.push('?');
+        path.push_str(query);
+    }
+    glob_match(path_pat, &path)
+}
+
+/// First rule whose pattern matches `url`.
+pub fn route_link(rules: &[crate::config::LinkRule], url: &str) -> Option<crate::ServiceId> {
+    rules
+        .iter()
+        .find(|rule| link_rule_matches(&rule.pattern, url))
+        .map(|rule| rule.service_id)
+}
+
+/// `*` matches any run of characters (including none); everything else is literal.
+/// Callers keep `*` out of the host's `/` by matching the host and path separately.
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut mark) = (None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 fn url_matches_pattern(url: &Url, pattern: &str) -> bool {
@@ -417,5 +553,139 @@ mod tests {
             ),
             NewWindowAction::Block
         );
+    }
+}
+
+#[cfg(test)]
+mod link_rule_tests {
+    use super::*;
+    use crate::config::LinkRule;
+    use uuid::Uuid;
+
+    #[test]
+    fn patterns_are_validated() {
+        for ok in [
+            "https://*.slack.com",
+            "http://localhost:3000",
+            "https://github.com/acme/*",
+            "HTTPS://Example.com/",
+        ] {
+            assert!(validate_link_pattern(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "*",
+            "https://*",
+            "https://*.*",
+            "ftp://example.com",
+            "example.com",
+            "https://exa mple.com",
+            "https://user@example.com",
+            "https://localhost*",
+            "javascript:alert(1)",
+        ] {
+            assert!(validate_link_pattern(bad).is_err(), "{bad}");
+        }
+        assert!(validate_link_pattern(&format!("https://{}.com", "a".repeat(300))).is_err());
+    }
+
+    #[test]
+    fn host_wildcards_never_cross_into_the_path() {
+        let p = "https://*.slack.com";
+        assert!(link_rule_matches(p, "https://acme.slack.com/archives/C1"));
+        assert!(link_rule_matches(p, "https://a.b.slack.com/"));
+        assert!(link_rule_matches(p, "https://ACME.Slack.com:8443/x?y=1"));
+        // The lookalikes a naive whole-URL glob would accept.
+        assert!(!link_rule_matches(p, "https://evil.com/.slack.com"));
+        assert!(!link_rule_matches(p, "https://evil.com/?q=.slack.com"));
+        assert!(!link_rule_matches(p, "https://slack.com.evil.com/"));
+        assert!(!link_rule_matches(p, "https://notslack.com/"));
+        // Scheme must agree.
+        assert!(!link_rule_matches(p, "http://acme.slack.com/"));
+        assert!(!link_rule_matches(p, "mailto:a@slack.com"));
+    }
+
+    #[test]
+    fn paths_and_ports() {
+        let p = "https://github.com/acme/*";
+        assert!(link_rule_matches(p, "https://github.com/acme/repo/pull/1"));
+        assert!(link_rule_matches(p, "https://github.com/acme/"));
+        assert!(!link_rule_matches(p, "https://github.com/other/repo"));
+        assert!(link_rule_matches(
+            "https://github.com/acme/*",
+            "https://GitHub.com/acme/x"
+        ));
+        assert!(link_rule_matches(
+            "http://localhost:3000",
+            "http://localhost:3000/a"
+        ));
+        assert!(!link_rule_matches(
+            "http://localhost:3000",
+            "http://localhost:4000/a"
+        ));
+        // No port in the pattern: any port.
+        assert!(link_rule_matches(
+            "http://localhost",
+            "http://localhost:4000/a"
+        ));
+        // Query strings take part in the path match.
+        assert!(link_rule_matches(
+            "https://example.com/watch?v=*",
+            "https://example.com/watch?v=abc"
+        ));
+        assert!(!link_rule_matches("not a pattern", "https://example.com"));
+    }
+
+    #[test]
+    fn first_matching_rule_wins() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let rules = vec![
+            LinkRule {
+                pattern: "https://*.example.com/docs/*".into(),
+                service_id: a,
+            },
+            LinkRule {
+                pattern: "https://*.example.com".into(),
+                service_id: b,
+            },
+        ];
+        assert_eq!(route_link(&rules, "https://x.example.com/docs/1"), Some(a));
+        assert_eq!(route_link(&rules, "https://x.example.com/other"), Some(b));
+        assert_eq!(route_link(&rules, "https://elsewhere.org/"), None);
+        assert_eq!(route_link(&[], "https://x.example.com/"), None);
+    }
+
+    #[test]
+    fn block_popups_blocks_internal_windows_but_not_sign_in_or_other_sites() {
+        let internal = vec!["*.slack.com".to_string()];
+        let classify = |url: &str| {
+            classify_new_window(
+                url,
+                "https://acme.slack.com",
+                LinkHandling::BlockPopups,
+                &internal,
+                &[],
+            )
+        };
+        assert_eq!(
+            classify("https://files.slack.com/share/1"),
+            NewWindowAction::Block
+        );
+        assert_eq!(
+            classify("https://accounts.google.com/o/oauth2/v2/auth"),
+            NewWindowAction::AuthPopup
+        );
+        assert_eq!(
+            classify("https://external.example/a"),
+            NewWindowAction::OpenExternal("https://external.example/a".into())
+        );
+    }
+
+    #[test]
+    fn a_service_setting_beats_the_app_default() {
+        use LinkHandling::*;
+        assert_eq!(effective_links(Default, BlockPopups), BlockPopups);
+        assert_eq!(effective_links(AlwaysExternal, BlockPopups), AlwaysExternal);
+        assert_eq!(effective_links(Default, Default), Default);
     }
 }

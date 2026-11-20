@@ -39,6 +39,7 @@ use pingilot_core::navigation::{
 use pingilot_core::shortcuts::{self, Modifiers, Shortcut};
 use tracing::warn;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND,
     COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
@@ -57,27 +58,28 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2, ICoreWebView2_8, ICoreWebView2_13,
-    ICoreWebView2_24, ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2Environment7,
-    ICoreWebView2Environment10, ICoreWebView2Environment13,
-    ICoreWebView2NavigationStartingEventArgs, ICoreWebView2NewWindowRequestedEventArgs,
-    ICoreWebView2Notification, ICoreWebView2NotificationReceivedEventArgs,
-    ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs3,
-    ICoreWebView2ProcessExtendedInfoCollection, ICoreWebView2ProcessFailedEventArgs,
-    ICoreWebView2Profile4, ICoreWebView2Settings2, ICoreWebView2WebMessageReceivedEventArgs,
-    ICoreWebView2WebResourceRequestedEventArgs,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, ICoreWebView2, ICoreWebView2_4, ICoreWebView2_8,
+    ICoreWebView2_13, ICoreWebView2_24, ICoreWebView2Controller, ICoreWebView2Deferral,
+    ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment7, ICoreWebView2Environment10,
+    ICoreWebView2Environment13, ICoreWebView2NavigationStartingEventArgs,
+    ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Notification,
+    ICoreWebView2NotificationReceivedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
+    ICoreWebView2PermissionRequestedEventArgs3, ICoreWebView2ProcessExtendedInfoCollection,
+    ICoreWebView2ProcessFailedEventArgs, ICoreWebView2Profile4, ICoreWebView2Settings2,
+    ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2WebResourceRequestedEventArgs,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, ContainsFullScreenElementChangedEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
     GetProcessExtendedInfosCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, NotificationCloseRequestedEventHandler,
     NotificationReceivedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    SetPermissionStateCompletedHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
+    SetPermissionStateCompletedHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
@@ -94,14 +96,14 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
-use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GetClientRect, HWND_TOP, IsWindow, MoveWindow, RegisterClassExW, SW_HIDE, SW_SHOWNA,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, SetWindowTextW, ShowWindow, WM_DESTROY,
-    WM_POWERBROADCAST, WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, SetWindowTextW,
+    ShowWindow, WM_DESTROY, WM_POWERBROADCAST, WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR};
 
@@ -120,6 +122,40 @@ pub fn set_fill_shortcut_enabled(enabled: bool) {
 
 fn fill_shortcut_enabled() -> bool {
     FILL_SHORTCUT_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Where downloads go (the Settings > Downloads choice). `dir: None` leaves WebView2's own
+/// download UI in charge.
+#[derive(Debug, Clone, Default)]
+struct DownloadPrefs {
+    dir: Option<std::path::PathBuf>,
+    open_folder: bool,
+    open_file: bool,
+}
+
+static DOWNLOAD_PREFS: std::sync::Mutex<DownloadPrefs> = std::sync::Mutex::new(DownloadPrefs {
+    dir: None,
+    open_folder: false,
+    open_file: false,
+});
+
+/// Called at startup and whenever the downloads setting changes. The path was already
+/// validated by `Settings::validated`.
+pub fn set_download_prefs(dir: Option<std::path::PathBuf>, open_folder: bool, open_file: bool) {
+    if let Ok(mut prefs) = DOWNLOAD_PREFS.lock() {
+        *prefs = DownloadPrefs {
+            dir,
+            open_folder,
+            open_file,
+        };
+    }
+}
+
+fn download_prefs() -> DownloadPrefs {
+    DOWNLOAD_PREFS
+        .lock()
+        .map(|prefs| prefs.clone())
+        .unwrap_or_default()
 }
 
 thread_local! {
@@ -1011,6 +1047,11 @@ fn setup_new_controller(
         });
         webview.add_NewWindowRequested(&new_window_handler, &mut token)?;
 
+        if let Ok(webview4) = webview.cast::<ICoreWebView2_4>() {
+            let download_handler = make_download_handler();
+            let _ = webview4.add_DownloadStarting(&download_handler, &mut token);
+        }
+
         if let Ok(webview8) = webview.cast::<ICoreWebView2_8>() {
             let audio_handler = make_audio_handler(id, on_event.clone());
             let _ = webview8.add_IsDocumentPlayingAudioChanged(&audio_handler, &mut token);
@@ -1408,6 +1449,107 @@ fn make_nav_starting_handler(
             Ok(())
         },
     ))
+}
+
+/// With a download folder set, save there without asking (never overwriting an existing
+/// file) and optionally reveal the folder or open the file when it finishes. Paths are never
+/// logged. Any failure leaves WebView2's own download dialog in charge.
+fn make_download_handler()
+-> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadStartingEventHandler {
+    DownloadStartingEventHandler::create(Box::new(
+        move |_sender, args: Option<ICoreWebView2DownloadStartingEventArgs>| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let prefs = download_prefs();
+            let Some(dir) = prefs.dir.clone() else {
+                return Ok(());
+            };
+            if std::fs::create_dir_all(&dir).is_err() {
+                warn!("downloads: the download folder cannot be created; using the default dialog");
+                return Ok(());
+            }
+            // SAFETY: `args` is the live DownloadStarting COM event args on the UI thread; the
+            // `PWSTR` WebView2 returns is freed by `take_pwstr`.
+            unsafe {
+                let mut raw = windows::core::PWSTR::null();
+                args.ResultFilePath(&mut raw)?;
+                let suggested = take_pwstr(raw);
+                let target =
+                    pingilot_core::downloads::target_path(&dir, &suggested, &|p| p.exists());
+                args.SetResultFilePath(&HSTRING::from(target.as_os_str()))?;
+                args.SetHandled(true)?;
+
+                if !(prefs.open_folder || prefs.open_file) {
+                    return Ok(());
+                }
+                let Ok(operation) = args.DownloadOperation() else {
+                    return Ok(());
+                };
+                let (open_folder, open_file) = (prefs.open_folder, prefs.open_file);
+                let finished = StateChangedEventHandler::create(Box::new(move |op, _| {
+                    let Some(op) = op else {
+                        return Ok(());
+                    };
+                    let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                    // SAFETY: `op` is the live download operation that raised this event.
+                    if op.State(&mut state).is_err()
+                        || state != COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED
+                    {
+                        return Ok(());
+                    }
+                    let mut raw = windows::core::PWSTR::null();
+                    // SAFETY: as above; freed by `take_pwstr`.
+                    if op.ResultFilePath(&mut raw).is_ok() {
+                        let path = take_pwstr(raw);
+                        finish_download(&path, open_folder, open_file);
+                    }
+                    Ok(())
+                }));
+                let mut token = Default::default();
+                let _ = operation.add_StateChanged(&finished, &mut token);
+            }
+            Ok(())
+        },
+    ))
+}
+
+/// Reveal the finished download in Explorer and/or open it. Only inert file types are ever
+/// opened (`pingilot_core::downloads::safe_to_open`), because a page picks the file name.
+fn finish_download(path: &str, open_folder: bool, open_file: bool) {
+    let file_name = path.rsplit(['\\', '/']).next().unwrap_or_default();
+    if open_file && pingilot_core::downloads::safe_to_open(file_name) {
+        shell_open(path, None);
+    } else if open_folder {
+        shell_open("explorer.exe", Some(&format!("/select,\"{path}\"")));
+    }
+}
+
+fn shell_open(file: &str, params: Option<&str>) {
+    let file = HSTRING::from(file);
+    let params = params.map(HSTRING::from);
+    // SAFETY: both strings outlive the call; `ShellExecuteW` copies what it needs. A failed
+    // launch only means nothing opens.
+    unsafe {
+        let _ = match &params {
+            Some(params) => ShellExecuteW(
+                None,
+                &HSTRING::from("open"),
+                &file,
+                params,
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            ),
+            None => ShellExecuteW(
+                None,
+                &HSTRING::from("open"),
+                &file,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            ),
+        };
+    }
 }
 
 #[derive(Clone)]
