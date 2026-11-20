@@ -555,4 +555,90 @@ mod tests {
         );
         assert_eq!(missing.err(), Some(OpFailure::NotInstalled));
     }
+
+    /// A whole session of `op` calls, with secrets, titles and error text in everything `op`
+    /// said. None of it may reach the logs (CLAUDE.md: never log anything from `op`).
+    #[test]
+    fn logs_from_a_full_session_contain_nothing_from_op() {
+        const TITLE: &str = "Sekrit-Title-91";
+        const USER: &str = "sekrit.user@example.com";
+        const PASSWORD: &str = "p@ss-W0rd-77";
+        const OTP: &str = "48151623";
+        const VAULT: &str = "Sekrit-Vault";
+        const ACCOUNT_EMAIL: &str = "owner@sekrit-corp.example";
+
+        let list = format!(
+            r#"[{{"id":"a1","title":"{TITLE}","additional_information":"{USER}","urls":[{{"href":"https://acme.slack.com/"}}]}}]"#
+        );
+        let fields = format!(
+            r#"[{{"label":"username","value":"{USER}"}},{{"label":"password","value":"{PASSWORD}"}}]"#
+        );
+        let accounts = format!(
+            r#"[{{"account_uuid":"ACCT1","email":"{ACCOUNT_EMAIL}","url":"my.1password.com"}}]"#
+        );
+        let otp = format!(
+            "{OTP}
+"
+        );
+        let denied = format!("[ERROR] vault {VAULT} item {TITLE}: authorization prompt dismissed");
+        let missing = format!("[ERROR] \"{TITLE}\" isn't an item in vault {VAULT}");
+        let list: &'static str = Box::leak(list.into_boxed_str());
+        let fields: &'static str = Box::leak(fields.into_boxed_str());
+        let accounts: &'static str = Box::leak(accounts.into_boxed_str());
+        let otp: &'static str = Box::leak(otp.into_boxed_str());
+        let denied: &'static str = Box::leak(denied.into_boxed_str());
+        let missing: &'static str = Box::leak(missing.into_boxed_str());
+
+        let script = Script::new(vec![
+            Ok((
+                Some(0),
+                "2.30.0
+",
+                "",
+            )),
+            Ok((Some(0), accounts, "")),
+            Ok((Some(0), list, "")),
+            Ok((Some(0), fields, "")),
+            Ok((Some(0), otp, "")),
+            Ok((Some(1), "", denied)),
+            Ok((Some(1), "", missing)),
+            Ok((Some(0), "not json at all", "")),
+            Err(OpFailure::TimedOut),
+        ]);
+        let provider = cli(&script);
+        let (_, logs) = crate::test_support::capture_logs(|| {
+            let _ = provider.version();
+            let _ = provider.accounts();
+            let _ = provider.list_logins();
+            let _ = provider.get_login("a1");
+            let _ = provider.get_otp("a1");
+            let _ = provider.list_logins(); // dismissed
+            let _ = provider.get_login("gone"); // not found
+            let _ = provider.list_logins(); // unparsable
+            let _ = provider.get_otp("a1"); // timed out
+        });
+
+        assert!(
+            logs.contains("op call"),
+            "the session should log something: {logs:?}"
+        );
+        for secret in [
+            TITLE,
+            USER,
+            PASSWORD,
+            OTP,
+            VAULT,
+            ACCOUNT_EMAIL,
+            "authorization prompt",
+            "isn't an item",
+            "a1",
+            "gone",
+        ] {
+            assert!(
+                !logs.contains(secret),
+                "the log leaks {secret:?}:
+{logs}"
+            );
+        }
+    }
 }

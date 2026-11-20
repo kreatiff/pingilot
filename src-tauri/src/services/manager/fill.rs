@@ -531,4 +531,51 @@ mod tests {
         );
         assert!(!f.manager.begin_fill(f.id, now));
     }
+
+    #[test]
+    fn the_manager_side_of_a_fill_logs_no_secrets_titles_or_addresses_paths() {
+        const SECRET_SCRIPT: &str = "fill('p@ss-W0rd-77')";
+        let mut f = fixture(true);
+        let now = Instant::now();
+        let (_, logs) = crate::test_support::capture_logs(|| {
+            f.manager.note_login_form(
+                &f.state,
+                f.id,
+                LoginForm {
+                    password: true,
+                    otp: true,
+                },
+                now,
+            );
+            f.manager.store_logins(
+                vec![login("secret-item-id", "https://acme.slack.com/")],
+                now,
+            );
+            let ctx = f.manager.fill_context(&f.state, f.id);
+            let _ = f.manager.matching_logins(
+                "https://acme.slack.com/signin?token=SEKRIT",
+                &f.manager.cached_logins(now).unwrap_or_default(),
+            );
+            let origin = ctx.map(|c| c.origin).unwrap_or_default();
+            let _ = f.manager.deliver_fill(f.id, &origin, SECRET_SCRIPT);
+            f.manager
+                .host
+                .urls
+                .insert(f.id, "https://evil.example/path?token=SEKRIT".into());
+            let _ = f.manager.deliver_fill(f.id, &origin, SECRET_SCRIPT);
+        });
+        for secret in [
+            "p@ss-W0rd-77",
+            "SEKRIT",
+            "secret-item-id",
+            "Login secret-item-id",
+            "alice",
+        ] {
+            assert!(
+                !logs.contains(secret),
+                "the log leaks {secret:?}:
+{logs}"
+            );
+        }
+    }
 }

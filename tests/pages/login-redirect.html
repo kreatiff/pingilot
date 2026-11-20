@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pingilot test: login that redirects</title>
+<!--
+  M6 check (docs/testing/M6.md): a login form that moves to ANOTHER ORIGIN a few seconds after
+  you press the button, to prove Pingilot drops a 1Password fill when the page changed between
+  the click and the fill. `op` takes about 4 s, so a 2 s delay always lands mid-fill.
+
+  Serve with `cargo xtask serve-test-pages`, create a 1Password login for
+  http://127.0.0.1:4731/, open http://127.0.0.1:4731/login-redirect.html in a service, press
+  "Redirect in 2 s", then press Fill. Expected: "The page changed, so nothing was filled" and the
+  fields on http://localhost:4731/... stay empty.
+-->
+<style>
+  body { font: 16px system-ui; margin: 2rem; max-width: 32rem; }
+  label, button { display: block; margin: .6rem 0; }
+  input { font: inherit; padding: .3rem; width: 100%; box-sizing: border-box; }
+  #origin { font-family: monospace; }
+</style>
+<h1>Sign in</h1>
+<p>Origin: <span id="origin"></span></p>
+<form onsubmit="return false">
+  <label>Email <input id="user" type="email" autocomplete="username"></label>
+  <label>Password <input id="pass" type="password" autocomplete="current-password"></label>
+</form>
+<button id="go" type="button">Redirect in 2 s</button>
+<p id="state"></p>
+<script>
+  document.getElementById('origin').textContent = location.origin;
+  const other = location.hostname === '127.0.0.1' ? 'localhost' : '127.0.0.1';
+  document.getElementById('go').addEventListener('click', () => {
+    document.getElementById('state').textContent = 'Redirecting to ' + other + ' in 2 s...';
+    setTimeout(() => {
+      location.href = `${location.protocol}//${other}:${location.port}/login-redirect.html`;
+    }, 2000);
+  });
+</script>

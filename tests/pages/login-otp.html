@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pingilot test: two-step login with a code</title>
+<!--
+  M6 check: step 1 asks for the email, step 2 for the password, step 3 for a one-time code
+  (autocomplete="one-time-code"). Create a 1Password login for http://127.0.0.1:4731/ with a
+  one-time password, open http://127.0.0.1:4731/login-otp.html in a service and press Fill (or
+  Ctrl+\) on each step: each step should fill only its own field, from one pick.
+-->
+<style>
+  body { font: 16px system-ui; margin: 2rem; max-width: 32rem; }
+  label, button { display: block; margin: .6rem 0; }
+  input { font: inherit; padding: .3rem; width: 100%; box-sizing: border-box; }
+  [hidden] { display: none; }
+</style>
+<h1 id="title">Step 1: email</h1>
+<form onsubmit="return false">
+  <label id="s1">Email <input type="email" autocomplete="username"></label>
+  <label id="s2" hidden>Password <input type="password" autocomplete="current-password"></label>
+  <label id="s3" hidden>Code <input type="text" inputmode="numeric" autocomplete="one-time-code" name="otp"></label>
+</form>
+<button id="next" type="button">Next</button>
+<script>
+  let step = 1;
+  const titles = ['', 'Step 1: email', 'Step 2: password', 'Step 3: code'];
+  document.getElementById('next').addEventListener('click', () => {
+    if (step >= 3) return;
+    document.getElementById('s' + step).hidden = true;
+    step += 1;
+    document.getElementById('s' + step).hidden = false;
+    document.getElementById('title').textContent = titles[step];
+  });
+</script>
