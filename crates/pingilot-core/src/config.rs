@@ -303,6 +303,8 @@ pub enum SettingsError {
     MemoryCapRange,
     #[error("global hotkey: {0}")]
     Hotkey(String),
+    #[error(r"the 1Password CLI path must be a local op.exe, for example C:\Program Files\1Password CLI\op.exe")]
+    OnePasswordPath,
 }
 
 impl Settings {
@@ -322,6 +324,11 @@ impl Settings {
             .is_some_and(|mb| !(256..=65_536).contains(&mb))
         {
             return Err(SettingsError::MemoryCapRange);
+        }
+        if let Some(path) = &self.onepassword.op_path
+            && !crate::credentials::op_path_acceptable(&path.to_string_lossy())
+        {
+            return Err(SettingsError::OnePasswordPath);
         }
         self.global_hotkey = match self.global_hotkey.as_deref().map(str::trim) {
             None | Some("") => None,
@@ -620,6 +627,24 @@ mod tests {
             with(&|s| s.global_hotkey = Some("A".into())),
             Err(SettingsError::Hotkey(_))
         ));
+    }
+
+    #[test]
+    fn settings_only_accept_a_local_op_exe_path() {
+        let with = |path: &str| {
+            let mut s = Settings::default();
+            s.onepassword.op_path = Some(path.into());
+            s.validated()
+        };
+        assert!(with(r"C:\Program FilesPassword CLI\op.exe").is_ok());
+        for bad in [
+            r"C:\Windows\System32\cmd.exe",
+            r"\server\share\op.exe",
+            "op.exe",
+        ] {
+            assert_eq!(with(bad), Err(SettingsError::OnePasswordPath), "{bad}");
+        }
+        assert!(Settings::default().validated().is_ok());
     }
 
     #[test]

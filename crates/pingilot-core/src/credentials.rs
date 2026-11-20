@@ -437,6 +437,20 @@ pub trait CredentialProvider {
     fn get_otp(&self, item_id: &str) -> Result<Zeroizing<String>, OpFailure>;
 }
 
+/// Whether `path` may be run as the 1Password CLI: a local absolute Windows path (drive letter,
+/// not a network share) to a file named `op.exe`. Checked on text so it behaves the same on every
+/// OS the tests run on.
+pub fn op_path_acceptable(path: &str) -> bool {
+    let path = path.trim();
+    let bytes = path.as_bytes();
+    let drive_absolute = bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    let file = path.rsplit(['\\', '/']).next().unwrap_or("");
+    drive_absolute && file.eq_ignore_ascii_case("op.exe") && !path.contains("..")
+}
+
 /// `op` 2.x is required (the JSON shapes and flags are not stable across majors).
 pub const OP_MAJOR: u32 = 2;
 
@@ -854,6 +868,31 @@ mod tests {
         let sneaky = args_item_otp("x --reveal", None);
         assert_eq!(sneaky[2], "x --reveal");
         assert_eq!(sneaky.len(), 4);
+    }
+
+    #[test]
+    fn only_a_local_absolute_op_exe_is_runnable() {
+        for ok in [
+            r"C:\Program Files\1Password CLI\op.exe",
+            "d:/tools/OP.EXE",
+            r" C:\x\op.exe ",
+        ] {
+            assert!(op_path_acceptable(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "op.exe",
+            r"..\op.exe",
+            r"\\server\share\op.exe",
+            "//server/share/op.exe",
+            r"C:\x\evil.exe",
+            r"C:\x\op.exe.bat",
+            r"C:\x\..\op.exe",
+            "C:op.exe",
+            r"C:\",
+        ] {
+            assert!(!op_path_acceptable(bad), "{bad}");
+        }
     }
 
     #[test]

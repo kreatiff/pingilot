@@ -39,6 +39,7 @@ pub fn discover(
     exists: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
     if let Some(path) = configured
+        && credentials::op_path_acceptable(&path.to_string_lossy())
         && exists(path)
     {
         return Some(path.to_path_buf());
@@ -314,6 +315,12 @@ fn detect(configured: Option<&Path>) -> OpDetect {
 #[tauri::command]
 pub async fn op_detect(path: Option<String>) -> Result<OpDetect, String> {
     let configured = path.filter(|p| !p.trim().is_empty()).map(PathBuf::from);
+    // The path comes from the page: refuse anything but a local op.exe before running it.
+    if let Some(path) = &configured
+        && !credentials::op_path_acceptable(&path.to_string_lossy())
+    {
+        return Err("Choose the 1Password CLI file itself, named op.exe, on a local drive.".into());
+    }
     tauri::async_runtime::spawn_blocking(move || detect(configured.as_deref()))
         .await
         .map_err(|err| err.to_string())
