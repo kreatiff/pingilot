@@ -4,8 +4,90 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Pingilot</title>
+    <style>
+      /* Splash: plain CSS in the page itself so it paints before any script runs. */
+      #splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 22px;
+        background: radial-gradient(120% 90% at 50% 38%, #ffffff 0%, #eef1f7 100%);
+        color: #1b2230;
+        font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+        transition: opacity 260ms ease;
+      }
+      #splash.done {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #splash .mark {
+        width: 84px;
+        height: 84px;
+        animation: splash-breathe 2.4s ease-in-out infinite;
+      }
+      #splash .name {
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+      }
+      #splash .bar {
+        width: 120px;
+        height: 3px;
+        border-radius: 3px;
+        overflow: hidden;
+        background: rgba(91, 108, 255, 0.18);
+      }
+      #splash .bar::after {
+        content: '';
+        display: block;
+        width: 40%;
+        height: 100%;
+        border-radius: 3px;
+        background: #5b6cff;
+        animation: splash-slide 1.2s ease-in-out infinite;
+      }
+      @keyframes splash-slide {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(300%); }
+      }
+      @keyframes splash-breathe {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.06); }
+      }
+      @media (prefers-color-scheme: dark) {
+        #splash {
+          background: radial-gradient(120% 90% at 50% 38%, #1d2230 0%, #121620 100%);
+          color: #e8ecf5;
+        }
+        #splash .bar { background: rgba(138, 150, 255, 0.2); }
+        #splash .bar::after { background: #8a96ff; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #splash .mark, #splash .bar::after { animation: none; }
+      }
+    </style>
   </head>
   <body>
+    <div id="splash" aria-hidden="true">
+      <svg class="mark" viewBox="0 0 96 96" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="splash-g" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#7a88ff" />
+            <stop offset="1" stop-color="#4a58e8" />
+          </linearGradient>
+        </defs>
+        <rect width="96" height="96" rx="24" fill="url(#splash-g)" />
+        <circle cx="48" cy="48" r="9" fill="#fff" />
+        <circle cx="48" cy="48" r="22" fill="none" stroke="#fff" stroke-opacity="0.7" stroke-width="4" />
+        <circle cx="48" cy="48" r="35" fill="none" stroke="#fff" stroke-opacity="0.35" stroke-width="4" />
+      </svg>
+      <div class="name">Pingilot</div>
+      <div class="bar"></div>
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

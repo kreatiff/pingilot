@@ -56,8 +56,9 @@ pub fn quit_app(app: AppHandle) {
 
 /// The sidebar finished its first render (cold-start span ends here).
 #[tauri::command]
-pub fn ui_ready() {
+pub fn ui_ready(app: tauri::AppHandle) {
     crate::perf::ui_ready();
+    crate::app::show_when_ready(&app);
 }
 
 #[tauri::command]

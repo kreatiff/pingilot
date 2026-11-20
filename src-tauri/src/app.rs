@@ -10,7 +10,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::webview::WebviewBuilder;
 use tauri::window::WindowBuilder;
 use tauri::{AppHandle, LogicalPosition, Manager, WebviewUrl, WindowEvent};
-use tauri_plugin_window_state::{AppHandleExt as _, StateFlags};
+use tauri_plugin_window_state::{AppHandleExt as _, StateFlags, WindowExt as _};
 
 use crate::state::AppState;
 
@@ -45,6 +45,17 @@ fn service_area(window_width: f64, window_height: f64) -> Rect {
     }
 }
 
+/// Set at startup: show the window once the UI is ready, unless it starts hidden in the tray.
+static SHOW_WHEN_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Shows the main window the first time it is called after startup (later calls do nothing).
+pub fn show_when_ready(app: &AppHandle) {
+    if SHOW_WHEN_READY.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let app = app.clone();
+        let _ = app.clone().run_on_main_thread(move || focus_main(&app));
+    }
+}
+
 pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     crate::notify::ensure_aumid_registered(app);
     let state = crate::portability::init_state(app)?;
@@ -56,7 +67,15 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         .title("Pingilot")
         .inner_size(1200.0, 800.0)
         .min_inner_size(800.0, 600.0)
+        // Stay hidden until the UI has painted (`ui_ready`), so the first thing the user sees
+        // is the finished window, not a half-sized frame.
+        .visible(false)
         .build()?;
+    // Restore the saved size and position now: the sidebar is sized from the window below, and
+    // the plugin's own restore can land after that, which left the content smaller than the window.
+    if let Err(err) = window.restore_state(WINDOW_STATE_FLAGS) {
+        tracing::warn!(?err, "could not restore the window state");
+    }
 
     let (theme, start_hidden) = {
         let state = app.state::<AppState>();
@@ -77,9 +96,13 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
             .onepassword
             .enabled,
     );
-    if start_hidden {
-        let _ = window.hide();
-    }
+    SHOW_WHEN_READY.store(!start_hidden, std::sync::atomic::Ordering::SeqCst);
+    // If the UI never reports in (a script error, say), show the window anyway.
+    let app_for_fallback = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        show_when_ready(&app_for_fallback);
+    });
 
     let size = window
         .inner_size()?

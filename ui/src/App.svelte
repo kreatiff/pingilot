@@ -239,7 +239,17 @@
     await syncModalState();
   }
 
+  /** Fade out the splash from index.html, then remove it. */
+  function hideSplash() {
+    const splash = document.getElementById('splash');
+    if (!splash) return;
+    splash.classList.add('done');
+    setTimeout(() => splash.remove(), 400);
+  }
+
   onMount(async () => {
+    // Never leave the splash up if startup fails part way.
+    setTimeout(hideSplash, 5000);
     const [loadedInfo, loadedRecipes, loadedDnd, loadedPrompts] = await Promise.all([
       appInfo(),
       listRecipes(),
@@ -252,7 +262,10 @@
     permissionPrompts = loadedPrompts;
     await refresh();
     await syncModalState();
-    requestAnimationFrame(() => uiReady());
+    hideSplash();
+    // Tell Rust the UI is up (it then shows the window). Not tied to a frame: a window that is
+    // still hidden may not run animation frames.
+    uiReady();
 
     unlisten = await onServiceEvents(refresh);
     unlistenShortcut = await onShortcut(async (kind) => {
