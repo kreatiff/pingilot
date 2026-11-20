@@ -163,6 +163,10 @@ fn init_service_manager(
             Ok(host) => {
                 crate::services::manager::runtime::init(host, bounds);
                 crate::services::manager::runtime::startup(&app_handle);
+                // The manager now exists: give it the resolved dark/light state, so recipes that
+                // start from here on are told the right thing.
+                let theme = app_handle.state::<AppState>().read_config().settings.theme;
+                crate::settings::apply_theme(&app_handle, theme);
             }
             Err(err) => {
                 tracing::error!(
@@ -211,6 +215,14 @@ fn watch_layout(window: &tauri::window::Window) {
                 logical.height,
             ));
             crate::badges::sync_shell_badges(window_for_closure.app_handle());
+        }
+        WindowEvent::ThemeChanged(_) => {
+            // Windows switched between light and dark: only matters when we follow it.
+            let app = window_for_closure.app_handle();
+            let theme = app.state::<AppState>().read_config().settings.theme;
+            if theme == pingilot_core::config::Theme::System {
+                crate::settings::apply_theme(app, theme);
+            }
         }
         WindowEvent::CloseRequested { api, .. } => {
             let close_to_tray = window_for_closure

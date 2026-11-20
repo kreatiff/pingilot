@@ -47,6 +47,8 @@ pub enum BridgeEffect {
     },
     /// `Ctrl+\` was pressed in a sign-in popup window.
     PopupFillRequested,
+    /// A recipe finished starting on a page: send it the current dark-mode state.
+    RecipeReady,
 }
 
 #[derive(Debug, Default)]
@@ -137,6 +139,7 @@ impl BridgeTracker {
                 recipe_version,
             } => {
                 tracing::debug!(?id, %recipe, %recipe_version, "bridge: recipe ready");
+                effects.push(BridgeEffect::RecipeReady);
             }
             PageMessage::Log { level, msg: _ } => {
                 // Never log raw message text from untrusted pages (CLAUDE.md).

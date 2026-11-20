@@ -119,9 +119,14 @@ pub fn apply_theme(app: &AppHandle, theme: Theme) {
     }
     #[cfg(windows)]
     {
+        // The window's resolved theme, so `System` follows Windows.
+        let dark = app
+            .get_window(crate::app::MAIN_WINDOW)
+            .and_then(|w| w.theme().ok())
+            == Some(tauri::Theme::Dark);
         let on_main = app.clone();
         let _ = app.run_on_main_thread(move || {
-            crate::services::manager::runtime::apply_theme(&on_main);
+            crate::services::manager::runtime::apply_theme(&on_main, dark);
         });
     }
 }

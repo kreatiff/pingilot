@@ -60,6 +60,8 @@ pub struct ServiceManager<H: WebviewHost> {
     fill: fill::FillState,
     /// Logical px reserved at the top of the service area for a UI banner.
     top_inset: f64,
+    /// Whether the app is showing dark right now (resolved from the theme setting and Windows).
+    dark_mode: bool,
 }
 
 impl<H: WebviewHost> ServiceManager<H> {
@@ -76,6 +78,7 @@ impl<H: WebviewHost> ServiceManager<H> {
             pending_external_urls: Vec::new(),
             pending_link_routes: Vec::new(),
             start_url_override: Default::default(),
+            dark_mode: false,
             pending_prompts: Vec::new(),
             pending_taskbar_flashes: 0,
             res: resource::ResourceState::default(),
@@ -212,11 +215,27 @@ impl<H: WebviewHost> ServiceManager<H> {
     }
 
     /// Apply a colour scheme change to every live service.
-    pub fn apply_theme(&mut self, state: &AppState, theme: pingilot_core::config::Theme) {
+    pub fn apply_theme(
+        &mut self,
+        state: &AppState,
+        theme: pingilot_core::config::Theme,
+        dark: bool,
+    ) {
+        self.dark_mode = dark;
         for id in state.loaded_service_ids() {
             if let Err(err) = self.host.set_color_scheme(id, theme) {
                 tracing::warn!(?err, "ServiceManager: set_color_scheme failed");
             }
+            self.send_dark_mode(id);
+        }
+    }
+
+    /// Tell a service's recipe whether to be dark (`handleDarkMode`, SPEC "Bridge").
+    fn send_dark_mode(&mut self, id: ServiceId) {
+        let payload = serde_json::json!({ "type": "darkMode", "enabled": self.dark_mode });
+        let script = format!("window.__pingilot && window.__pingilot._receive({payload});");
+        if let Err(err) = self.host.execute_script(id, &script) {
+            tracing::warn!(?err, "ServiceManager: darkMode message failed");
         }
     }
 
@@ -309,6 +328,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                                 tracing::warn!(?err, "ServiceManager: execute_script failed");
                             }
                         }
+                        BridgeEffect::RecipeReady => self.send_dark_mode(id),
                         BridgeEffect::MediaChanged(capturing) => {
                             state.set_capturing_media(id, *capturing);
                         }
@@ -890,6 +910,7 @@ pub mod runtime {
                     crate::bridge::BridgeEffect::PopupFillRequested => {
                         fill_flow::request_fill_popup(&app_handle, id);
                     }
+                    crate::bridge::BridgeEffect::RecipeReady => {}
                     crate::bridge::BridgeEffect::BadgesChanged
                     | crate::bridge::BridgeEffect::TitleChanged => {
                         sync_badges = true;
@@ -1062,10 +1083,10 @@ pub mod runtime {
     }
 
     /// Tell every live service the new preferred colour scheme.
-    pub fn apply_theme(app_handle: &AppHandle) {
+    pub fn apply_theme(app_handle: &AppHandle, dark: bool) {
         let state = app_handle.state::<AppState>();
         let theme = state.read_config().settings.theme;
-        with_manager(|m| m.apply_theme(&state, theme));
+        with_manager(|m| m.apply_theme(&state, theme, dark));
     }
 
     pub fn reload_service(app_handle: &AppHandle, id: ServiceId) {
@@ -1395,6 +1416,47 @@ mod tests {
 
         manager.handle_host_event(&state, a.id, HostEvent::NavigationCompleted);
         assert_eq!(state.lifecycle(a.id), Lifecycle::Active);
+    }
+
+    #[test]
+    fn dark_mode_goes_to_loaded_services_and_to_recipes_that_become_ready() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let a = service(true);
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws = Workspace::new("Home");
+            ws.service_ids = vec![a.id];
+            cfg.workspaces.push(ws);
+            cfg.services.push(a.clone());
+            pingilot_core::config::save(&path, &cfg).expect("save");
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+        manager.activate(&state, a.id, no_sink());
+
+        manager.apply_theme(&state, pingilot_core::config::Theme::Dark, true);
+        let sent = |m: &ServiceManager<FakeHost>, enabled: bool| {
+            m.host.calls.iter().any(|c| {
+                matches!(c, HostCall::ExecuteScript(id, js)
+                    if *id == a.id
+                        && js.contains("\"type\":\"darkMode\"")
+                        && js.contains(&format!("\"enabled\":{enabled}")))
+            })
+        };
+        assert!(sent(&manager, true));
+
+        // A page that reloads announces itself with `ready`; it is told again.
+        manager.host.calls.clear();
+        let ready = r#"{"ch":"pingilot","v":1,"type":"ready","recipe":"x","recipeVersion":"1"}"#;
+        manager.handle_host_event(
+            &state,
+            a.id,
+            HostEvent::WebMessageReceived {
+                message: ready.into(),
+            },
+        );
+        assert!(sent(&manager, true));
     }
 
     #[test]
