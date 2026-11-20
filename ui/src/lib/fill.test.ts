@@ -148,4 +148,22 @@ describe('login-detect.js', () => {
     expect(posted).toEqual([{ type: 'loginForm', payload: { password: false, otp: true } }]);
     vi.useRealTimers();
   });
+
+  it('treats a username-only first step (Google, Microsoft) as a sign-in form', async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = '<input type="email" name="identifier" id="identifierId" />';
+    const posted = install();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(posted).toEqual([{ type: 'loginForm', payload: { password: true, otp: false } }]);
+    vi.useRealTimers();
+  });
+
+  it('does not treat an ordinary email box as a sign-in form', async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = '<input type="email" name="newsletter" placeholder="you@example.com" />';
+    const posted = install();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(posted).toEqual([]);
+    vi.useRealTimers();
+  });
 });

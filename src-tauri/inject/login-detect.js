@@ -11,6 +11,9 @@
   const DEBOUNCE_MS = 500;
   const otpHint = /otp|one.?time|verification|2fa|totp|authenticator|security.?code|passcode/i;
 
+  // Google: identifier / identifierId; Microsoft: loginfmt; the rest are the usual names.
+  const usernameName = /^(identifier|identifierId|loginfmt|username|user|userid|login)$/i;
+
   const visible = (el) => {
     if (el.disabled || el.readOnly) return false;
     const box = el.getBoundingClientRect();
@@ -29,8 +32,17 @@
           (['text', 'tel', 'number'].includes(el.type) &&
             otpHint.test([el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ')))),
     );
-    // A bare username step (Google's first page) has neither; Ctrl+\ still works there.
-    return { password, otp };
+    // A bare username step (Google's and Microsoft's first page) has no password field. It counts
+    // as a sign-in form too, so the bar is offered there; the message flag still means "sign-in".
+    const usernameStep = inputs.some(
+      (el) =>
+        el.type !== 'password' &&
+        ['text', 'email', 'tel'].includes(el.type) &&
+        ((el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).includes('username') ||
+          usernameName.test(el.name) ||
+          usernameName.test(el.id)),
+    );
+    return { password: password || usernameStep, otp };
   };
 
   // Start from "no login form": pages without one never post anything.
