@@ -45,6 +45,9 @@
     onePasswordFill,
     onePasswordPick,
     onePasswordDismiss,
+    opDetect,
+    opTestConnection,
+    type OpDetect,
     type FillBarState,
     type ConfigLocation,
     type ImportPreview,
@@ -105,6 +108,7 @@
   const SETTINGS_TABS = [
     { id: 'general', label: 'General' },
     { id: 'notifications', label: 'Notifications' },
+    { id: 'passwords', label: 'Passwords' },
     { id: 'performance', label: 'Performance' },
     { id: 'recipes', label: 'Recipes' },
     { id: 'about', label: 'About' },
@@ -365,6 +369,7 @@
         hotkeyText = settings.global_hotkey ?? '';
         hotkeyError = await getHotkeyStatus();
         await loadConfigLocation();
+        opPathText = settings?.onepassword.op_path ?? '';
       } catch (err) {
         settingsError = String(err);
       }
@@ -383,6 +388,50 @@
       settingsError = String(err);
       settings = await getSettings();
       hotkeyText = settings.global_hotkey ?? '';
+    }
+  }
+
+  // ---- Settings > Passwords (1Password) ----------------------------------
+  let opPathText = $state('');
+  let opDetected = $state<OpDetect | null>(null);
+  let opBusy = $state(false);
+  let opMessage = $state<string | null>(null);
+
+  async function detectOp() {
+    if (!settings) return;
+    opBusy = true;
+    opMessage = null;
+    try {
+      const typed = opPathText.trim();
+      const detected = await opDetect(typed === '' ? null : typed);
+      opDetected = detected;
+      // Remember a typed path only once it is a working CLI.
+      if (detected.supported && typed !== (settings.onepassword.op_path ?? '')) {
+        settings.onepassword.op_path = typed === '' ? null : typed;
+        await saveSettings();
+      }
+      const only = detected.accounts.length === 1 ? detected.accounts[0] : undefined;
+      if (only && settings && !settings.onepassword.account_id) {
+        settings.onepassword.account_id = only.id;
+        await saveSettings();
+      }
+    } catch (err) {
+      opMessage = String(err);
+    } finally {
+      opBusy = false;
+    }
+  }
+
+  async function testOp() {
+    opBusy = true;
+    opMessage = 'Waiting for 1Password (approve with Windows Hello if asked)...';
+    try {
+      const count = await opTestConnection();
+      opMessage = `Connected: ${count} login${count === 1 ? '' : 's'} found.`;
+    } catch (err) {
+      opMessage = String(err);
+    } finally {
+      opBusy = false;
     }
   }
 
@@ -1565,6 +1614,84 @@
             <p class="meta">
               Do Not Disturb is the bell in the rail. Each service has its own notification options
               in its settings.
+            </p>
+          {:else if settingsTab === 'passwords'}
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                data-testid="op-enabled"
+                bind:checked={settings.onepassword.enabled}
+                onchange={saveSettings}
+              />
+              <span>Fill logins and one-time codes from 1Password</span>
+            </label>
+            <p class="meta">
+              Fills only when you ask: press Ctrl+\ in a service, or use the Fill button that
+              appears over a login page. It needs the 1Password CLI (<code>winget install
+              AgileBits.1Password.CLI</code>) and "Integrate with 1Password CLI" turned on under
+              Settings &gt; Developer in the 1Password app. Applies to pages loaded after you turn
+              it on; reload an open service to pick it up.
+            </p>
+            <div class="field">
+              <span>1Password CLI (op.exe)</span>
+              <div class="inline">
+                <input
+                  type="text"
+                  data-testid="op-path"
+                  placeholder="Found automatically"
+                  bind:value={opPathText}
+                />
+                <button type="button" data-testid="op-detect" disabled={opBusy} onclick={detectOp}>
+                  Find
+                </button>
+              </div>
+            </div>
+            {#if opDetected}
+              <p class="meta" data-testid="op-detected">
+                {#if opDetected.found}
+                  Found {opDetected.path}{opDetected.version ? `, version ${opDetected.version}` : ''}.
+                {:else}
+                  1Password CLI not found.
+                {/if}
+              </p>
+              {#if opDetected.advice}
+                <p class="error" data-testid="op-advice">{opDetected.advice}</p>
+              {/if}
+              {#if opDetected.accounts.length > 0}
+                <label class="field">
+                  <span>Account</span>
+                  <select
+                    data-testid="op-account"
+                    bind:value={settings.onepassword.account_id}
+                    onchange={saveSettings}
+                  >
+                    {#each opDetected.accounts as account (account.id)}
+                      <option value={account.id}>{account.email} ({account.url})</option>
+                    {/each}
+                  </select>
+                </label>
+              {/if}
+            {/if}
+            <div class="actions config-actions">
+              <button type="button" data-testid="op-test" disabled={opBusy} onclick={testOp}>
+                Test connection
+              </button>
+            </div>
+            {#if opMessage}
+              <p class="meta" data-testid="op-message">{opMessage}</p>
+            {/if}
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                bind:checked={settings.onepassword.submit_after_fill}
+                onchange={saveSettings}
+              />
+              <span>Submit the form after filling (off by default)</span>
+            </label>
+            <p class="meta">
+              Passkeys need no setup here: on Windows 11 with the November 2025 update and the
+              Microsoft Store build of 1Password, set 1Password as the passkey provider under
+              Settings &gt; Accounts &gt; Passkeys &gt; Advanced options.
             </p>
           {:else if settingsTab === 'performance'}
             <label class="field">

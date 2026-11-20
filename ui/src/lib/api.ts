@@ -356,7 +356,40 @@ export interface AppSettings {
   global_hotkey: string | null;
   badge_style: BadgeStyleSetting;
   flash_taskbar: boolean;
-  onepassword: unknown;
+  onepassword: OnePasswordSettings;
+}
+
+export interface OnePasswordSettings {
+  enabled: boolean;
+  op_path: string | null;
+  account_id: string | null;
+  submit_after_fill: boolean;
+}
+
+export interface OpAccount {
+  id: string;
+  email: string;
+  url: string;
+}
+
+export interface OpDetect {
+  found: boolean;
+  path: string | null;
+  version: string | null;
+  supported: boolean;
+  accounts: OpAccount[];
+  /** What to do next when something is missing. */
+  advice: string | null;
+}
+
+/** Look for the 1Password CLI (at `path` when given) and list the signed-in accounts. */
+export async function opDetect(path: string | null): Promise<OpDetect> {
+  return invoke<OpDetect>('op_detect', { path });
+}
+
+/** Lists logins with the saved settings; this is the call that asks for Windows Hello. */
+export async function opTestConnection(): Promise<number> {
+  return invoke<number>('op_test_connection');
 }
 
 export async function getSettings(): Promise<AppSettings> {

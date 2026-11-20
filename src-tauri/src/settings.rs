@@ -15,7 +15,6 @@ use crate::state::AppState;
 /// (Do Not Disturb can be toggled by a shortcut while the dialog is open).
 fn keep_unedited(mut incoming: Settings, current: &Settings) -> Settings {
     incoming.dnd = current.dnd;
-    incoming.onepassword = current.onepassword.clone();
     incoming
 }
 
@@ -91,7 +90,6 @@ mod tests {
     fn unedited_fields_keep_their_live_values() {
         let mut current = Settings::default();
         current.dnd.enabled = true;
-        current.onepassword.enabled = true;
         let mut incoming = Settings {
             theme: Theme::Dark,
             ..Settings::default()
@@ -99,7 +97,6 @@ mod tests {
         incoming.dnd.enabled = false;
         let merged = keep_unedited(incoming, &current);
         assert!(merged.dnd.enabled);
-        assert!(merged.onepassword.enabled);
         assert_eq!(merged.theme, Theme::Dark);
     }
 }
