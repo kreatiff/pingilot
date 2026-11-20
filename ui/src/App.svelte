@@ -2513,7 +2513,8 @@
     font-size: 13px;
     padding: 7px 14px;
     border-radius: var(--radius-md);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border);
+    box-shadow: none;
     background: var(--bg);
     color: var(--text);
     cursor: pointer;
