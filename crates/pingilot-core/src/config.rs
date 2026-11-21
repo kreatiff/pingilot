@@ -221,6 +221,38 @@ pub enum ResourcePolicy {
     },
 }
 
+/// Longest suspend delay (minutes) a user may set, globally or per service.
+pub const MAX_SUSPEND_MIN: u32 = 24 * 60;
+/// Longest unload delay (minutes) a user may set, globally or per service.
+pub const MAX_HIBERNATE_MIN: u32 = 7 * 24 * 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ResourcePolicyError {
+    #[error("the suspend delay must be between 1 minute and 24 hours")]
+    SuspendRange,
+    #[error("the unload delay must be at least the suspend delay and at most 7 days")]
+    HibernateRange,
+}
+
+impl ResourcePolicy {
+    /// Range-check a policy sent by the UI. `Default` and `KeepAlive` always pass.
+    pub fn validated(self) -> Result<Self, ResourcePolicyError> {
+        if let Self::Custom {
+            suspend_min,
+            hibernate_min,
+        } = self
+        {
+            if !(1..=MAX_SUSPEND_MIN).contains(&suspend_min) {
+                return Err(ResourcePolicyError::SuspendRange);
+            }
+            if hibernate_min < suspend_min || hibernate_min > MAX_HIBERNATE_MIN {
+                return Err(ResourcePolicyError::HibernateRange);
+            }
+        }
+        Ok(self)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionKind {
@@ -285,6 +317,9 @@ pub struct Settings {
     pub autostart: bool,
     pub theme: Theme,
     pub dnd: Dnd,
+    /// `false` stops the idle suspend and unload timers for every service that uses the
+    /// default policy. A service's own `Custom` policy still applies. Battery saver is separate.
+    pub sleep_enabled: bool,
     pub suspend_after_min: u32,
     pub hibernate_after_min: u32,
     pub battery_saver: BatterySaver,
@@ -338,6 +373,7 @@ impl Default for Settings {
             autostart: false,
             theme: Theme::System,
             dnd: Dnd::default(),
+            sleep_enabled: true,
             suspend_after_min: 5,
             hibernate_after_min: 60,
             battery_saver: BatterySaver::Off,
@@ -749,6 +785,51 @@ mod tests {
         assert!(svc.enabled && svc.autofill);
         assert_eq!(svc.recipe_id, "custom");
         assert_eq!(svc.zoom, 1.0);
+    }
+
+    #[test]
+    fn sleep_is_on_by_default_and_an_old_config_without_the_field_keeps_it_on() {
+        assert!(Settings::default().sleep_enabled);
+        let old: Settings = serde_json::from_str(r#"{"suspend_after_min": 10}"#).unwrap();
+        assert!(old.sleep_enabled);
+        assert_eq!(old.suspend_after_min, 10);
+    }
+
+    #[test]
+    fn resource_policy_validation_checks_custom_ranges() {
+        let custom = |s, h| ResourcePolicy::Custom {
+            suspend_min: s,
+            hibernate_min: h,
+        };
+        assert_eq!(
+            ResourcePolicy::Default.validated(),
+            Ok(ResourcePolicy::Default)
+        );
+        assert_eq!(
+            ResourcePolicy::KeepAlive.validated(),
+            Ok(ResourcePolicy::KeepAlive)
+        );
+        assert_eq!(custom(1, 1).validated(), Ok(custom(1, 1)));
+        assert_eq!(
+            custom(MAX_SUSPEND_MIN, MAX_HIBERNATE_MIN).validated(),
+            Ok(custom(MAX_SUSPEND_MIN, MAX_HIBERNATE_MIN))
+        );
+        assert_eq!(
+            custom(0, 10).validated(),
+            Err(ResourcePolicyError::SuspendRange)
+        );
+        assert_eq!(
+            custom(MAX_SUSPEND_MIN + 1, MAX_HIBERNATE_MIN).validated(),
+            Err(ResourcePolicyError::SuspendRange)
+        );
+        assert_eq!(
+            custom(30, 20).validated(),
+            Err(ResourcePolicyError::HibernateRange)
+        );
+        assert_eq!(
+            custom(5, MAX_HIBERNATE_MIN + 1).validated(),
+            Err(ResourcePolicyError::HibernateRange)
+        );
     }
 
     #[test]

@@ -15,6 +15,7 @@
     respondPermissionPrompt,
     getServiceSettings,
     updateServiceNotifications,
+    updateServiceResources,
     resetServicePermissions,
     reloadService,
     waitUnresponsiveService,
@@ -63,6 +64,7 @@
     type RecipeSummary,
     type DndStatus,
     type PermissionPrompt,
+    type ResourcePolicy,
     type ServiceSettings,
     type UnlistenFn,
   } from './lib/api';
@@ -930,11 +932,49 @@
     dnd = await setDnd(!dnd.enabled);
   }
 
+  type SleepMode = 'default' | 'custom' | 'keep_alive';
+  let sleepMode = $state<SleepMode>('default');
+  let sleepSuspend = $state(5);
+  let sleepHibernate = $state(60);
+
+  function loadSleepFields(policy: ResourcePolicy) {
+    if (typeof policy === 'object') {
+      sleepMode = 'custom';
+      sleepSuspend = policy.custom.suspend_min;
+      sleepHibernate = policy.custom.hibernate_min;
+    } else {
+      sleepMode = policy;
+      // Start the fields from the global timers so switching to Custom is a small edit.
+      sleepSuspend = settings?.suspend_after_min ?? 5;
+      sleepHibernate = settings?.hibernate_after_min ?? 60;
+    }
+  }
+
+  async function saveSleep() {
+    if (!settingsService) return;
+    modalError = null;
+    const wanted: ResourcePolicy =
+      sleepMode === 'custom'
+        ? {
+            custom: {
+              suspend_min: Math.round(Number(sleepSuspend)),
+              hibernate_min: Math.round(Number(sleepHibernate)),
+            },
+          }
+        : sleepMode;
+    try {
+      settingsService.resources = await updateServiceResources(settingsService.id, wanted);
+    } catch (err) {
+      modalError = String(err);
+    }
+  }
+
   async function openServiceSettings(id: string) {
     showAddForm = false;
     modalError = null;
     try {
       settingsService = await getServiceSettings(id);
+      loadSleepFields(settingsService.resources);
       await syncModalState();
     } catch (err) {
       modalError = String(err);
@@ -1434,6 +1474,55 @@
           />
           <span>Show message content in toast</span>
         </label>
+      </div>
+      <div class="settings-section" data-testid="sleep-section">
+        <h3>Sleep</h3>
+        <label class="field">
+          <span>When this service is in the background</span>
+          <select bind:value={sleepMode} onchange={saveSleep} data-testid="sleep-mode">
+            <option value="default">
+              {settings?.sleep_enabled === false
+                ? 'Use the global setting (sleep is off)'
+                : `Use the global timers (${settings?.suspend_after_min ?? 5} / ${settings?.hibernate_after_min ?? 60} min)`}
+            </option>
+            <option value="custom">Use its own timers</option>
+            <option value="keep_alive">Never sleep</option>
+          </select>
+        </label>
+        {#if sleepMode === 'custom'}
+          <label class="field">
+            <span>Suspend after (minutes)</span>
+            <input
+              type="number"
+              min="1"
+              max="1440"
+              bind:value={sleepSuspend}
+              onchange={saveSleep}
+              data-testid="sleep-suspend"
+            />
+          </label>
+          <label class="field">
+            <span>Unload after (minutes)</span>
+            <input
+              type="number"
+              min="1"
+              max="10080"
+              bind:value={sleepHibernate}
+              onchange={saveSleep}
+              data-testid="sleep-hibernate"
+            />
+          </label>
+        {/if}
+        <small>
+          {#if sleepMode === 'keep_alive'}
+            Stays loaded and running, so it uses memory all the time.
+          {:else if settingsService.notifications.enabled}
+            Notifications are on, so the timers do not apply; only Battery saver puts it to
+            sleep. Turn notifications off to use them.
+          {:else}
+            Suspended services pause until you open them. Unloaded ones reload when you open them.
+          {/if}
+        </small>
       </div>
       <div class="settings-section" data-testid="appearance-section">
         <h3>Appearance</h3>
@@ -1961,6 +2050,19 @@
               Settings &gt; Accounts &gt; Passkeys &gt; Advanced options.
             </p>
           {:else if settingsTab === 'performance'}
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                bind:checked={settings.sleep_enabled}
+                onchange={saveSettings}
+                data-testid="sleep-enabled"
+              />
+              <span>Put background services to sleep</span>
+            </label>
+            <small>
+              Off keeps every service running. A service can still use its own timers (right-click
+              it &gt; Settings). Battery saver and the memory limit are separate.
+            </small>
             <label class="field">
               <span>Suspend background services after (minutes)</span>
               <input
@@ -1969,6 +2071,7 @@
                 max="1440"
                 bind:value={settings.suspend_after_min}
                 onchange={saveSettings}
+                disabled={!settings.sleep_enabled}
                 data-testid="suspend-input"
               />
             </label>
@@ -1980,6 +2083,7 @@
                 max="10080"
                 bind:value={settings.hibernate_after_min}
                 onchange={saveSettings}
+                disabled={!settings.sleep_enabled}
               />
             </label>
             <label class="field">

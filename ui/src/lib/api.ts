@@ -127,12 +127,19 @@ export type PermissionKind =
 
 export type PermissionDecision = 'allow' | 'deny';
 
+/** How a service sleeps: the global timers, its own timers (minutes), or never. */
+export type ResourcePolicy =
+  | 'default'
+  | 'keep_alive'
+  | { custom: { suspend_min: number; hibernate_min: number } };
+
 export interface ServiceSettings {
   id: string;
   name: string;
   notifications: NotificationPrefs;
   permissions: Partial<Record<PermissionKind, PermissionDecision>>;
   appearance: Appearance;
+  resources: ResourcePolicy;
 }
 
 export interface PermissionPrompt {
@@ -328,6 +335,14 @@ export async function onServiceMenuEvents(
   return () => unlisten.forEach((fn) => fn());
 }
 
+/** Save a service's sleep policy; rejects with a message when the minutes are out of range. */
+export async function updateServiceResources(
+  id: string,
+  resources: ResourcePolicy,
+): Promise<ResourcePolicy> {
+  return invoke<ResourcePolicy>('update_service_resources', { id, resources });
+}
+
 /** Save a service's custom icon and box background; returns what was stored. */
 export async function updateServiceAppearance(
   id: string,
@@ -363,6 +378,7 @@ export interface AppSettings {
   autostart: boolean;
   theme: ThemeSetting;
   dnd: { enabled: boolean; hide_badges: boolean; schedule: unknown };
+  sleep_enabled: boolean;
   suspend_after_min: number;
   hibernate_after_min: number;
   battery_saver: BatterySaverSetting;

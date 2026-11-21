@@ -377,6 +377,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                 capturing_media: rt.capturing_media,
                 fullscreen: rt.fullscreen,
                 battery_saver_active,
+                sleep_enabled: settings.sleep_enabled,
                 default_suspend_min: settings.suspend_after_min,
                 default_hibernate_min: settings.hibernate_after_min,
             };

@@ -29,6 +29,7 @@ const MAX_CODE_BYTES: usize = 200_000;
 const GENERAL_KEYS: &[(&str, &str)] = &[
     ("close_to_tray", "Close to tray"),
     ("theme", "Theme"),
+    ("sleep_enabled", "Sleep background services"),
     ("suspend_after_min", "Suspend after (minutes)"),
     ("hibernate_after_min", "Unload after (minutes)"),
     ("battery_saver", "Battery saver"),

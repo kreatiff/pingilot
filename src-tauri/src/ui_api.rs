@@ -152,6 +152,7 @@ pub struct ServiceSettingsDto {
     pub notifications: NotificationPrefsDto,
     pub permissions: BTreeMap<PermissionKind, Decision>,
     pub appearance: Appearance,
+    pub resources: ResourcePolicy,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -769,7 +770,23 @@ pub fn get_service_settings(
         notifications: svc.notifications.into(),
         permissions: svc.permissions.clone(),
         appearance: svc.appearance.clone(),
+        resources: svc.resources,
     })
+}
+
+/// Set a service's sleep policy: the global timers (`default`), its own timers (`custom`), or
+/// never sleep (`keep_alive`).
+#[tauri::command]
+pub fn update_service_resources(
+    state: State<'_, AppState>,
+    id: ServiceId,
+    resources: ResourcePolicy,
+) -> Result<ResourcePolicy, String> {
+    let resources = resources.validated().map_err(|err| err.to_string())?;
+    if !state.set_service_resources(id, resources) {
+        return Err(format!("unknown service: {id}"));
+    }
+    Ok(resources)
 }
 
 #[tauri::command]
@@ -814,7 +831,7 @@ pub async fn reset_service_permissions(
     state: State<'_, AppState>,
     id: ServiceId,
 ) -> Result<ServiceSettingsDto, String> {
-    let (name, notifications, stored_keys, appearance) = {
+    let (name, notifications, stored_keys, appearance, resources) = {
         let cfg = state.read_config();
         let svc = cfg
             .services
@@ -826,6 +843,7 @@ pub async fn reset_service_permissions(
             svc.notifications.into(),
             svc.permissions.keys().copied().collect::<Vec<_>>(),
             svc.appearance.clone(),
+            svc.resources,
         )
     };
     state.reset_service_permissions(id);
@@ -853,6 +871,7 @@ pub async fn reset_service_permissions(
         notifications,
         permissions: BTreeMap::new(),
         appearance,
+        resources,
     })
 }
 

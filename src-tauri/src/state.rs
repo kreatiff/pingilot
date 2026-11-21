@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 use pingilot_core::ServiceId;
 use pingilot_core::badges::{Unread, parse_title, total as total_badges};
 use pingilot_core::config::{
-    self, Config, Decision, LoadSource, NotificationPrefs, PermissionKind,
+    self, Config, Decision, LoadSource, NotificationPrefs, PermissionKind, ResourcePolicy,
 };
 use pingilot_core::lifecycle::Lifecycle;
 use serde::Serialize;
@@ -479,6 +479,16 @@ impl AppState {
                 return false;
             };
             svc.notifications = prefs;
+            true
+        })
+    }
+
+    pub fn set_service_resources(&self, id: ServiceId, resources: ResourcePolicy) -> bool {
+        self.write_config(|cfg| {
+            let Some(svc) = cfg.services.iter_mut().find(|s| s.id == id) else {
+                return false;
+            };
+            svc.resources = resources;
             true
         })
     }

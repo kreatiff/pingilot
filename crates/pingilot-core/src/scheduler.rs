@@ -113,6 +113,8 @@ pub struct PolicyInput {
     pub capturing_media: bool,
     pub fullscreen: bool,
     pub battery_saver_active: bool,
+    /// Global "sleep background services" switch. Only affects `ResourcePolicy::Default`.
+    pub sleep_enabled: bool,
     /// Settings defaults, in minutes.
     pub default_suspend_min: u32,
     pub default_hibernate_min: u32,
@@ -148,6 +150,11 @@ pub fn decide_with_config(input: &PolicyInput, config: &SchedulerConfig) -> Acti
     }
     let (suspend_ms, hibernate_ms) = match input.resources {
         ResourcePolicy::KeepAlive => return Action::Nothing,
+        // The global switch stops the idle timers. A service on battery saver still duty-cycles
+        // (its own setting), so only the notifications-off path is gated here.
+        ResourcePolicy::Default if !input.sleep_enabled && !input.notifications_on => {
+            return Action::Nothing;
+        }
         ResourcePolicy::Default => (
             duration_to_ms(config.default_suspend_after),
             duration_to_ms(config.default_hibernate_after),
@@ -393,6 +400,7 @@ mod tests {
             capturing_media: false,
             fullscreen: false,
             battery_saver_active: false,
+            sleep_enabled: true,
             default_suspend_min: 5,
             default_hibernate_min: 60,
         }
@@ -412,6 +420,38 @@ mod tests {
         assert_eq!(decide(&i), Action::Nothing);
         i.idle_ms = 60 * MIN;
         assert_eq!(decide(&i), Action::Unload);
+    }
+
+    #[test]
+    fn global_sleep_off_stops_default_services_but_not_custom_or_battery_saver() {
+        let mut i = base();
+        i.sleep_enabled = false;
+        i.idle_ms = 600 * MIN;
+        assert_eq!(decide(&i), Action::Nothing, "default policy never sleeps");
+        i.state = Lifecycle::Suspended;
+        assert_eq!(decide(&i), Action::Nothing, "and never unloads");
+
+        // A service with its own timers keeps them.
+        let mut custom = base();
+        custom.sleep_enabled = false;
+        custom.resources = ResourcePolicy::Custom {
+            suspend_min: 2,
+            hibernate_min: 30,
+        };
+        custom.idle_ms = 2 * MIN;
+        assert_eq!(decide(&custom), Action::Suspend);
+        custom.state = Lifecycle::Suspended;
+        custom.idle_ms = 30 * MIN;
+        assert_eq!(decide(&custom), Action::Unload);
+
+        // Battery saver is its own setting and still duty-cycles notification services.
+        let mut bat = base();
+        bat.sleep_enabled = false;
+        bat.notifications_on = true;
+        bat.battery_saver_active = true;
+        bat.idle_ms = 10 * MIN;
+        bat.in_state_ms = DUTY_AWAKE_MS;
+        assert_eq!(decide(&bat), Action::Suspend);
     }
 
     #[test]

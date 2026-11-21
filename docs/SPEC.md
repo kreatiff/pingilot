@@ -244,6 +244,7 @@ pub struct Settings {
     pub start_minimized: bool, pub close_to_tray: bool, pub autostart: bool,
     pub theme: Theme,                 // System | Light | Dark
     pub dnd: Dnd,                     // enabled + optional daily schedule + hide_badges
+    pub sleep_enabled: bool,          // default true; false stops the idle timers for Default-policy services
     pub suspend_after_min: u32,       // default 5
     pub hibernate_after_min: u32,     // default 60
     pub battery_saver: BatterySaver,  // Off | On | OnBattery (default Off)
@@ -331,6 +332,8 @@ Disabled sits outside this cycle: disabling destroys the webview, and enabling r
 
 - Notifications ON: stay Background. Never auto-suspend unless the global battery-saver setting is on, which duty-cycles as above.
 - Notifications OFF: suspend after `suspend_after_min` (5), unload after `hibernate_after_min` (60).
+- Global `sleep_enabled = false` stops those two timers for every service on the `Default` policy. A service's own `Custom` timers still apply, and Battery saver (its own setting) still duty-cycles notification services.
+- Per service, Service settings > Sleep picks one of: use the global timers (`Default`), its own suspend and unload minutes (`Custom`, suspend 1 min to 24 h, unload from the suspend value to 7 days), or `KeepAlive` ("Never sleep"). Notification services ignore the timers whichever is chosen, as above.
 - `KeepAlive`: never suspend or unload.
 - Never suspend or unload while the page is playing audio, using the camera, mic or screen capture, or is fullscreen.
 
@@ -676,7 +679,7 @@ The Svelte UI webview fills the whole window and sits under the service webviews
 | Settings: General | Start minimized, close to tray, autostart, theme, global hotkey, show in taskbar, always on top, service name in the window title, ask before quitting, download folder and what to do when a download finishes, config export and import |
 | Settings: Links | Default pop-up and link handling, link rules (pattern to service) |
 | Settings: Notifications | Do-not-disturb schedule, flash taskbar |
-| Settings: Performance | Suspend and unload defaults, battery saver, memory cap, diagnostics table |
+| Settings: Performance | Sleep on/off, suspend and unload defaults, battery saver, memory cap, diagnostics table |
 | Settings: Recipes | Installed recipes with versions and source, Open recipes folder |
 | About | Version, licenses, Ferdium MIT notices |
 | Diagnostics | Per service: state, approximate memory, unread, last active, crash count, plus a Copy diagnostics button |

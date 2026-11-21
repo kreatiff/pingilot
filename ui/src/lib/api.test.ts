@@ -36,6 +36,7 @@ import {
   waitUnresponsiveService,
   simulateToastClick,
   updateServiceNotifications,
+  updateServiceResources,
 } from './api';
 
 describe('ui api wrappers', () => {
@@ -177,6 +178,14 @@ describe('ui api wrappers', () => {
     invokeMock.mockResolvedValueOnce({ ...settings, permissions: {} });
     await resetServicePermissions('svc-1');
     expect(invokeMock).toHaveBeenCalledWith('reset_service_permissions', { id: 'svc-1' });
+
+    const custom = { custom: { suspend_min: 2, hibernate_min: 30 } };
+    invokeMock.mockResolvedValueOnce(custom);
+    expect(await updateServiceResources('svc-1', custom)).toEqual(custom);
+    expect(invokeMock).toHaveBeenCalledWith('update_service_resources', {
+      id: 'svc-1',
+      resources: custom,
+    });
 
     invokeMock.mockResolvedValueOnce(undefined);
     await simulateToastClick(42);

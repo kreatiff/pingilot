@@ -77,6 +77,7 @@ pub fn run() {
             ui_api::get_hotkey_status,
             ui_api::show_service_menu,
             ui_api::update_service_appearance,
+            ui_api::update_service_resources,
             ui_api::get_settings,
             ui_api::update_settings,
             ui_api::open_recipes_folder,
