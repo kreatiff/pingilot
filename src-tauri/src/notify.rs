@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use chrono::{Local, Timelike};
 use pingilot_core::ServiceId;
 use pingilot_core::notify::{
     DEDUP_WINDOW_MS, NotifyDecision, NotifyInput, ToastSpec, evaluate_notification,
@@ -195,8 +194,8 @@ impl NotificationManager {
 
 /// Minutes since local midnight (`0..1440`) for DND schedule evaluation.
 pub fn local_minute_of_day() -> u16 {
-    let now = Local::now();
-    u16::try_from(now.hour() * 60 + now.minute()).unwrap_or(0)
+    let now = jiff::Zoned::now();
+    u16::try_from(i16::from(now.hour()) * 60 + i16::from(now.minute())).unwrap_or(0)
 }
 
 #[cfg(windows)]
