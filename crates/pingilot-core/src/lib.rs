@@ -5,7 +5,9 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod app_dirs;
 pub mod appearance;
+pub mod autostart;
 pub mod badges;
 pub mod bridge;
 pub mod config;

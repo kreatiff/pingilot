@@ -14,6 +14,7 @@
 //! | `memory` | M4 | `TrySuspend`, `Resume`, `MemoryUsageTargetLevel`, process memory |
 //! | `toast` | M3 | Windows toasts with activation callbacks |
 //! | `overlay` | M2 | Taskbar overlay badge rendering |
+//! | `run_key` | M5 | `HKCU` `Run` and `StartupApproved` values for "Start with Windows" |
 //!
 //! On non-Windows targets this crate compiles to nothing, so `cargo test`
 //! on Linux CI still covers the rest of the workspace.
@@ -26,3 +27,5 @@ pub use pingilot_core::host::WebviewHost;
 
 #[cfg(windows)]
 pub mod host;
+#[cfg(windows)]
+pub mod run_key;
