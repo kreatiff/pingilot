@@ -192,14 +192,17 @@ Injected JS lives in plain `.js` files and is embedded with `include_str!`, so i
 
 All persistent state lives in one versioned `config.json`. Runtime state (unread counts, lifecycle, titles) is never persisted.
 
-**Paths** (Tauri path resolver)
+**Paths** (installed: Tauri path resolver; portable: the folder next to the exe, see "Portable mode")
 
-| What | Location |
-| --- | --- |
-| `config.json`, `config.json.bak` | `app_data_dir()` (roaming) |
-| User recipes (override bundled ones by id) | `app_data_dir()/recipes/` |
-| WebView2 user data folder | `app_local_data_dir()/WebView2/` (local, it gets large) |
-| Logs, 7 daily files kept | `app_local_data_dir()/logs/` |
+| What | Installed | Portable mode |
+| --- | --- | --- |
+| `config.json`, `config.json.bak` | `app_data_dir()` (roaming) | `data\` |
+| User recipes (override bundled ones by id) | `app_data_dir()/recipes/` | `data\recipes\` |
+| Window size and position | `app_config_dir()/.window-state.json` (`tauri-plugin-window-state`) | `data\window-state.json` |
+| WebView2 user data folder | `app_local_data_dir()` (Tauri's forced default; WebView2 keeps its data in `EBWebView\` inside it; local, it gets large) | `data\WebView2\` |
+| Logs, 7 daily files kept | `app_local_data_dir()/logs/` | `data\logs\` |
+
+Code reads every path from one `AppPaths` value resolved at startup, never from the Tauri resolver directly.
 
 Each service's WebView2 profile is named `svc-<uuid>`. Removing a service deletes its profile through the WebView2 profile `Delete` API.
 
@@ -731,8 +734,25 @@ Added after M5 (see `docs/plans/config-portability.md`). Pingilot makes no netwo
 
 - **Export / import**: a JSON file with `format: "pingilot-config"`, `version`, the services (ids kept) and the settings. Never sessions. `dnd` and `onepassword` are never included. Export can leave out machine-specific settings (start with Windows, start hidden, global hotkey, memory cap).
 - **Import** shows what will change before anything is applied. The user chooses which services (new and changed are listed), whether to apply general settings, and whether to also overwrite machine-specific settings (off by default, each changed value shown as old and new). Existing services with the same id are updated; others are added; nothing is deleted.
-- **Location**: `--config <path>` overrides a `location.json` pointer in the default data folder, which overrides the default. Changing it copies the current config and never overwrites an existing file.
+- **Location**: `--config <path>` overrides a `location.json` pointer in the default data folder, which overrides the default. Changing it copies the current config and never overwrites an existing file. In portable mode the pointer and the "Change location" UI are off; `--config` still works and a relative path resolves against the portable folder.
 - **Folder sync**: pointing the location at a folder synced by another tool is the supported "sync". Pingilot polls the file every 5 s and, when it changed outside the app, offers the import review for it.
+
+## Portable mode
+
+Added after M6 (see `docs/plans/portable-mode.md` and `docs/decisions/0004-portable-mode.md`). The same exe as the installer; no separate build.
+
+- **Switch**: portable mode is on when a file named `Pingilot.portable` sits next to the running exe. Its contents are ignored.
+- **Layout**: everything Pingilot keeps lives in `data\` next to the exe (see the Paths table). The zip ships `Pingilot.exe`, `Pingilot.portable`, `README-portable.txt` and `THIRD_PARTY_LICENSES.txt`; `data\` is created on first run.
+- **Identity**: the Tauri identifier is `dev.pingilot.portable`, so the single-instance lock, AUMID and toast history are separate from the installed app and both can run at once. Two portable copies share that identity: the second launch focuses the first.
+- **Not writable**: if `data\` cannot be created or written, a message box names the folder and the app exits. It never falls back to `%APPDATA%`.
+- **WebView2**: the Evergreen runtime is required. If it is missing, a message box offers Microsoft's download page and the app exits.
+- **Machine footprint**, all under HKCU and all removed by Settings > Data > "Remove from this PC": the toast AUMID key (`Software\Classes\AppUserModelId\dev.pingilot.portable`, written on the first toast of a run) and, only when the user turns it on, the Start with Windows values `Pingilot (portable)` in `...\CurrentVersion\Run` and `...\Explorer\StartupApproved\Run`.
+- **Start with Windows** is per PC: in portable mode it reflects the Run value on this PC, not `config.json`, and the Run value holds the quoted exe path. If the folder has moved, the value is repointed at startup.
+- **Window state** is saved by Pingilot itself (not `tauri-plugin-window-state`, which writes under `%APPDATA%`) and clamped to the monitors present at restore.
+- **Relative paths**: in portable mode the download folder and the `op` path may be stored relative to the folder (`.\Downloads`) when they are inside it, so they survive drive-letter changes.
+- **Storage warnings**: a network drive or a OneDrive folder gets a non-blocking warning in Settings > Data.
+- **Logins** move with the folder on the same PC and Windows user only. WebView2 encrypts cookies with a per-user DPAPI key, so on another user or PC the services are present but signed out.
+- **Distribution**: `Pingilot-<version>-portable-x64.zip`, built by `cargo xtask package` with the installer, 20 MB or less, a CI artefact until code signing is decided.
 
 ## Performance budgets
 
@@ -833,6 +853,19 @@ Workspaces, quick switcher, all shortcuts, theme, settings pages, About and lice
 - [ ] Logs from a full session contain no secrets, item titles or `op` output (automated grep test).
 - [ ] With 1Password as the Windows passkey provider, a passkey sign-in works in a service webview.
 - [ ] With `op` missing or the integration off, Settings shows a clear fix and nothing else breaks.
+
+### Portable mode
+
+Added after M6; see "Portable mode" and `docs/plans/portable-mode.md`.
+
+- [ ] The portable zip from CI runs on a clean Windows 10 (with WebView2) and Windows 11 without installing anything or needing admin rights.
+- [ ] Everything Pingilot writes lives under the folder, apart from the documented footprint (Process Monitor audit recorded in `docs/decisions/0004-portable-mode.md`).
+- [ ] Moving the folder (other path or drive letter) keeps settings, logins and window state.
+- [ ] Portable and installed copies run side by side; toasts and tray identify which is which.
+- [ ] An unwritable folder or a missing WebView2 runtime gives a clear message and leaves no partial state.
+- [ ] Settings > Data shows the mode and folder, and "Remove from this PC" removes the footprint.
+- [ ] The installed build's paths, profiles and behaviour are unchanged.
+- [ ] The portable zip is 20 MB or less.
 
 ## Conventions and testing
 
