@@ -7,7 +7,6 @@
 
 use pingilot_core::config::{Settings, Theme};
 use tauri::{AppHandle, Emitter as _, Manager as _};
-use tauri_plugin_autostart::ManagerExt as _;
 
 use crate::state::AppState;
 
@@ -94,14 +93,57 @@ pub fn set_fill_shortcut(enabled: bool) {
     let _ = enabled;
 }
 
+/// The registry value name for "Start with Windows": the product name, which the NSIS
+/// uninstaller hook (`windows/hooks.nsh`) also removes.
+#[cfg(windows)]
+fn autostart_name(app: &AppHandle) -> String {
+    app.package_info().name.clone()
+}
+
+/// Turn "Start with Windows" on or off. The command line is written with the program path
+/// quoted (see `pingilot_core::app_dirs::run_command`); off removes both registry values.
+#[cfg(windows)]
 fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
-    let launcher = app.autolaunch();
+    use pingilot_core::autostart;
+
+    let registry = pingilot_win::run_key::RegistryRunKey::current_user();
+    let name = autostart_name(app);
     let result = if enabled {
-        launcher.enable()
+        let exe = std::env::current_exe()
+            .map_err(|err| format!("could not change start with Windows: {err}"))?;
+        autostart::enable(&registry, &name, &exe, &[autostart::MINIMIZED_ARG])
     } else {
-        launcher.disable()
+        autostart::disable(&registry, &name)
     };
     result.map_err(|err| format!("could not change start with Windows: {err}"))
+}
+
+#[cfg(not(windows))]
+fn set_autostart(_app: &AppHandle, _enabled: bool) -> Result<(), String> {
+    Err("start with Windows is only available on Windows".to_string())
+}
+
+/// Older builds registered "Start with Windows" with the program path unquoted. Rewrite such a
+/// value quoted, once per start; it does nothing when the entry is missing, already quoted, or
+/// starts a different program. Failures are logged and never block startup.
+pub fn requote_legacy_autostart(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        let registry = pingilot_win::run_key::RegistryRunKey::current_user();
+        let result = std::env::current_exe()
+            .map_err(|err| err.to_string())
+            .and_then(|exe| {
+                pingilot_core::autostart::requote_legacy(&registry, &autostart_name(app), &exe)
+                    .map_err(|err| err.to_string())
+            });
+        match result {
+            Ok(true) => tracing::info!("rewrote the start-with-Windows entry with a quoted path"),
+            Ok(false) => {}
+            Err(err) => tracing::warn!(%err, "could not check the start-with-Windows entry"),
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = app;
 }
 
 /// Window theme (drives the sidebar's `prefers-color-scheme`) and every live

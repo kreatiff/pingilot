@@ -15,8 +15,10 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  ; "Start with Windows" (tauri-plugin-autostart) writes this Run value.
+  ; "Start with Windows" writes this Run value (pingilot_core::autostart), and the
+  ; StartupApproved value Task Manager's Startup tab reads. Remove both.
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${PRODUCTNAME}"
   ; Dev-build fallback AUMID registration (see notify::ensure_aumid_registered).
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\${BUNDLEID}"
 !macroend

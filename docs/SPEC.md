@@ -122,7 +122,7 @@ Use the latest stable release of each crate unless a version is pinned below. Pi
 | `tauri` 2.x, features `unstable`, `tray-icon`, `image-png` | Shell, child webviews, tray |
 | `tauri-plugin-single-instance` | Focus the running instance on second launch |
 | `tauri-plugin-window-state` | Remember window size and position |
-| `tauri-plugin-autostart` | Start with Windows |
+| `windows` (`Win32_System_Registry`) | Start with Windows: `pingilot-win::run_key` writes the `HKCU` `Run` value with the exe path quoted, plus the `StartupApproved` value, and removes both on disable. `tauri-plugin-autostart` is not used: auto-launch (0.5 and 0.6) writes the path unquoted and leaves `StartupApproved` behind |
 | `tauri-plugin-global-shortcut` | Global show/hide hotkey |
 | `tauri-plugin-opener` | Open external links in the default browser |
 | `webview2-com`, `windows` | Native WebView2 and Win32 calls |
