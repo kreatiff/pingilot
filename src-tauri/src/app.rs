@@ -71,6 +71,7 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         // is the finished window, not a half-sized frame.
         .visible(false)
         .build()?;
+    set_taskbar_icon(&window);
     // Restore the saved size and position now: the sidebar is sized from the window below, and
     // the plugin's own restore can land after that, which left the content smaller than the window.
     if let Err(err) = window.restore_state(WINDOW_STATE_FLAGS) {
@@ -127,6 +128,26 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     watch_layout(&window);
     setup_tray(app)?;
     Ok(())
+}
+
+/// Tauri sets only the window's small icon. The taskbar button needs the large one, and without
+/// a Start-menu shortcut (a copy run straight from its exe) nothing else supplies it.
+fn set_taskbar_icon(window: &tauri::Window) {
+    #[cfg(windows)]
+    {
+        let result = window
+            .hwnd()
+            .map_err(|err| err.to_string())
+            .and_then(|hwnd| {
+                pingilot_win::window_icon::set_large_icon_from_exe(hwnd.0 as isize)
+                    .map_err(|err| err.to_string())
+            });
+        if let Err(err) = result {
+            tracing::warn!(%err, "could not set the taskbar icon");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
