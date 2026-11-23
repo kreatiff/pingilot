@@ -7,9 +7,9 @@ versions. Three live checks are still open; see "To verify". Plan: `docs/plans/p
 
 The owner wants a build that runs without an installer, from its own folder, with its config
 next to the executable. Today every path comes from the Tauri path resolver (`%APPDATA%` and
-`%LOCALAPPDATA%` under `dev.pingilot.app`). Several plugins also write to the machine: the window
-state goes to `app_config_dir()`, Start with Windows goes to the HKCU Run key, and toasts need an
-AUMID registration. The installed build must not change: its users must keep their profiles
+`%LOCALAPPDATA%` under `dev.pingilot.app`). Other parts of the app also write to the machine: the
+window-state plugin writes to `app_config_dir()`, Start with Windows writes the HKCU Run key, and
+toasts need an AUMID registration. The installed build must not change: its users must keep their profiles
 (logins) and settings.
 
 ## Options
@@ -44,9 +44,12 @@ AUMID registration. The installed build must not change: its users must keep the
   `data_directory`.
 - Portable mode does not register `tauri-plugin-window-state`. It saves the window geometry
   itself to `data\window-state.json`.
-- Portable mode does not use `tauri-plugin-autostart`. Its own `pingilot-win` helper writes a
-  quoted Run value named `Pingilot (portable)`. The setting is machine-local, and the entry is
-  repointed when the folder has moved (owner: keep Start with Windows).
+- Start with Windows uses the app's own registry code in both modes: `pingilot-core::autostart`
+  for the rules and `pingilot-win::run_key` for the registry calls. These replaced
+  `tauri-plugin-autostart` in commit `0c9a083` (see Evidence for why). Portable mode writes the
+  quoted Run value under the name `Pingilot (portable)`, so it never overwrites the installed
+  app's `Pingilot` entry. The setting is machine-local (not stored in `config.json`), and the
+  entry is repointed at startup when the folder has moved (owner: keep Start with Windows).
 - The toast AUMID is registered in HKCU lazily, on the first toast of each run.
 - Settings > Data has a "Remove from this PC" action that deletes the registry entries.
 - The zip is a CI artefact only until code signing is decided (owner).
@@ -72,7 +75,8 @@ Read on 2026-11-23 from docs.rs and the GitHub tags of the versions in `Cargo.lo
   exists, and the path is `app_config_dir()?.join(filename)`. However, `save_window_state` always
   runs `create_dir_all(app_dir)` on `app_config_dir()`, and the plugin saves on `RunEvent::Exit`.
   An absolute filename would still create `%APPDATA%\<identifier>\`, so this option is rejected.
-- **Autostart.** tauri-plugin-autostart 2.5.1, `src/lib.rs`: `Builder::app_name` and `args`
+- **Autostart.** These findings are why the plugin was dropped in `0c9a083`; they are kept here
+  as the record. tauri-plugin-autostart 2.5.1, `src/lib.rs`: `Builder::app_name` and `args`
   exist, and the path is `current_exe()`. auto-launch 0.5.0, `src/windows.rs`:
   - `enable()` writes `format!("{} {}", app_path, args)` to
     `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. The path is not quoted.
@@ -104,8 +108,9 @@ Read on 2026-11-23 from docs.rs and the GitHub tags of the versions in `Cargo.lo
 - Logins do not move between Windows users or PCs. WebView2 encrypts cookies with a DPAPI key
   tied to the user, so a copied folder keeps settings but signs every service out. This is
   documented and tested (P-9).
-- A side finding, outside portable mode: the installed app's Run value (auto-launch 0.5.0) holds
+- A side finding, outside portable mode: the installed app's Run value (auto-launch 0.5.0) held
   an unquoted path. The NSIS per-user install lives under `%LOCALAPPDATA%`, so a Windows user name
-  with a space puts a space in that path. Windows usually still resolves such a path, but it is
-  the classic unquoted-path pattern. This is tracked as a separate follow-up, not part of this
-  work.
+  with a space put a space in that path, the classic unquoted-path pattern. Fixed separately in
+  `0c9a083`: the installed app now writes a quoted path, removes the `StartupApproved\Run` value
+  when turned off, and requotes an old unquoted value at startup. Its manual checks are in
+  `docs/testing/M5.md`. Portable mode reuses that code, so the plan's step 8 is smaller.

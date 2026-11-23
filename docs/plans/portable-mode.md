@@ -60,9 +60,9 @@ Inventory from the code as of `9e921c0`. Every row must be routed through the ne
 | 2 | `location.json` pointer | `src-tauri/src/location.rs` (`read_pointer`/`write_pointer`) | same folder as 1 |
 | 3 | User recipes | `portability.rs:55` (`default_dir.join("recipes")`), `ui_api.rs:687` (`open_recipes_folder`) | `%APPDATA%\dev.pingilot.app\recipes\` |
 | 4 | Toast icon (`toast-icon.png`) + AUMID registry key | `src-tauri/src/notify.rs:205` (`ensure_aumid_registered`), `pingilot-win::host::register_aumid` | debug builds only; release relies on the installer's Start-menu shortcut |
-| 5 | WebView2 user data folder | not set: Tauri's default for the `sidebar` webview (`app.rs:117`); services reuse that environment (`pingilot-win` host); `recreate_environment` reads it back (`host.rs:681`) | Tauri forces `resolve(identifier, LocalData)` = `%LOCALAPPDATA%\dev.pingilot.app\` and creates it (tauri 2.11.6 `manager/webview.rs`); WebView2 is expected to add `EBWebView\` inside (live check pending). SPEC's `WebView2\` is wrong |
-| 6 | Window size/position | `tauri-plugin-window-state` (`lib.rs:40`, `app.rs:76`) | `app_config_dir()\.window-state.json`; the plugin's save always runs `create_dir_all(app_config_dir())` and also saves on `RunEvent::Exit` |
-| 7 | Start with Windows | `tauri-plugin-autostart` (`lib.rs:35`, `settings.rs:97`) | HKCU Run value named after `productName` (`Pingilot`) holding the **unquoted** exe path + args; `enable()` also writes `StartupApproved\Run`, `disable()` does not remove it (auto-launch 0.5.0) |
+| 5 | WebView2 user data folder | not set: Tauri's default for the `sidebar` webview (`app.rs:119`); services reuse that environment (`pingilot-win` host); `recreate_environment` reads it back (`host.rs:681`) | Tauri forces `resolve(identifier, LocalData)` = `%LOCALAPPDATA%\dev.pingilot.app\` and creates it (tauri 2.11.6 `manager/webview.rs`); WebView2 is expected to add `EBWebView\` inside (live check pending). SPEC's `WebView2\` is wrong |
+| 6 | Window size/position | `tauri-plugin-window-state` (`lib.rs:35`, `app.rs:76`) | `app_config_dir()\.window-state.json`; the plugin's save always runs `create_dir_all(app_config_dir())` and also saves on `RunEvent::Exit` |
+| 7 | Start with Windows | `pingilot-core::autostart` + `pingilot-win::run_key::RegistryRunKey` (`settings.rs:106` `set_autostart`, `app.rs:91` `requote_legacy_autostart`); `tauri-plugin-autostart` was removed in `0c9a083` | HKCU Run value named after `productName` (`Pingilot`) holding the **quoted** exe path + `--minimized`, plus a `StartupApproved\Run` value; turning it off deletes both; an old unquoted value is requoted at startup |
 | 8 | Single instance | `tauri-plugin-single-instance` (`lib.rs:28`) | named mutex/window class derived from `identifier` |
 | 9 | Process AUMID | `pingilot_win::host::set_process_aumid(identifier)` (`notify.rs:212`) | `dev.pingilot.app` |
 | 10 | Logs | not implemented (`app.rs:29` TODO); SPEC wants `app_local_data_dir()/logs/` | stderr only |
@@ -117,10 +117,13 @@ Confirmed by the owner on 2026-11-23 (see "Owner decisions").
 - **D-P7. Machine-local settings stay machine-local.** "Start with Windows" in portable mode
   shows and changes the Run value on this PC; `settings.autostart` in `config.json` is ignored in
   portable mode, so carrying the folder to another PC never adds a Run entry there. If the Run
-  value exists but points at an old path (folder moved), it is rewritten at startup. Portable mode
-  writes the Run value with its own small `pingilot-win` helper, not `tauri-plugin-autostart`:
-  the plugin (auto-launch 0.5.0) writes the exe path unquoted, can't report which path is
-  registered, and leaves its `StartupApproved\Run` value behind on disable (step 0).
+  value exists but points at an old path (folder moved), it is rewritten at startup. Both modes
+  use the app's own registry code (`pingilot-core::autostart` for the rules,
+  `pingilot-win::run_key` for the registry calls), which replaced `tauri-plugin-autostart` in
+  `0c9a083`: the plugin (auto-launch 0.5.0) wrote the exe path unquoted, couldn't report which
+  path was registered, and left its `StartupApproved\Run` value behind on disable (step 0).
+  Portable mode only changes the value name to `Pingilot (portable)` and adds the moved-folder
+  repair.
 - **D-P11. Window state without the plugin in portable mode.** `tauri-plugin-window-state` always
   creates `app_config_dir()` (`%APPDATA%\dev.pingilot.portable`) when it saves, even with an
   absolute filename, and saves on every exit. Portable mode therefore does not register the plugin
@@ -193,8 +196,9 @@ with the toolchain.
 - [x] **`tauri-plugin-autostart`:** `Builder::app_name`/`args` exist; the path is `current_exe()`.
       auto-launch 0.5.0 writes `"{app_path} {args}"` **unquoted** to `HKCU\...\Run`, also writes
       `...\Explorer\StartupApproved\Run`, `enable()` overwrites, `is_enabled()` checks existence
-      only (no path), and `disable()` leaves the `StartupApproved` value. Outcome: D-P7's own Run
-      helper in portable mode (step 8).
+      only (no path), and `disable()` leaves the `StartupApproved` value. Outcome: the plugin was
+      replaced in both modes by `pingilot-core::autostart` + `pingilot-win::run_key` (`0c9a083`);
+      step 8 builds on that.
 - [x] **`tauri build --no-bundle`** exists in CLI 2.12.5 (`crates/tauri-cli/src/build.rs`).
 - [ ] **Same exe with and without `--no-bundle`** (live): compare hashes of
       `target/release/pingilot.exe` from both builds (expected identical;
@@ -224,13 +228,19 @@ Commit: `docs: propose portable mode (spec section, ADR 0004)`.
 
 ### Step 2: `pingilot-core::app_dirs`: pure path logic
 
-New file `crates/pingilot-core/src/app_dirs.rs`, `pub mod app_dirs;` in `lib.rs`. No Tauri, no
-Win32: only `std::path` and plain values passed in, so it runs on Linux CI.
+`crates/pingilot-core/src/app_dirs.rs` already exists (`0c9a083`): it holds `run_command` (the
+quoted `Run` command line) and `classify_run_value`, and its doc comment reserves the module for
+the portable path helpers. Add the items below next to them. No Tauri, no Win32: only
+`std::path` and plain values passed in, so it runs on Linux CI.
 
 ```rust
 pub const PORTABLE_MARKER: &str = "Pingilot.portable";
 pub const PORTABLE_IDENTIFIER: &str = "dev.pingilot.portable";
 pub const PORTABLE_AUTOSTART_NAME: &str = "Pingilot (portable)";
+
+/// D-P7: the `Run` value name. Installed: the product name (what `hooks.nsh` deletes);
+/// portable: `PORTABLE_AUTOSTART_NAME`, so the two never overwrite each other.
+pub fn autostart_name<'a>(mode: &DataMode, product_name: &'a str) -> &'a str;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataMode { Installed, Portable { root: PathBuf } }
@@ -259,10 +269,6 @@ pub fn resolve_stored(root: &Path, stored: &Path) -> Option<PathBuf>;
 /// D-P8: `--config` relative to the portable root.
 pub fn resolve_config_arg(mode: &DataMode, arg: &Path) -> PathBuf;
 
-/// D-P7: what to do with the Run value at startup in portable mode.
-pub enum AutostartFix { Nothing, Rewrite }
-pub fn autostart_fix(registered_exe: Option<&Path>, current_exe: &Path) -> AutostartFix;
-
 /// Non-blocking storage warnings (step 10). `onedrive_roots` come from env vars, `is_remote` from Win32.
 pub enum StorageWarning { NetworkDrive, SyncedFolder }
 pub fn storage_warnings(data_dir: &Path, is_remote: bool, onedrive_roots: &[PathBuf]) -> Vec<StorageWarning>;
@@ -282,7 +288,7 @@ Tests (unit, in the module):
 - [ ] `resolve_stored`: `.\Downloads` round-trips; `..\x` and `.\a\..\..\x` -> `None`; absolute kept.
 - [ ] `resolve_config_arg`: relative + portable -> under root; absolute -> unchanged; installed ->
       unchanged (today's behaviour, relative to the current dir).
-- [ ] `autostart_fix`: same path (any case) -> `Nothing`; different -> `Rewrite`; `None` -> `Nothing`.
+- [ ] `autostart_name`: installed -> the product name passed in; portable -> `Pingilot (portable)`.
 - [ ] `storage_warnings`: UNC/remote -> `NetworkDrive`; under a OneDrive root -> `SyncedFolder`.
 
 Commit: `feat(core): app_dirs path layout for installed and portable mode`.
@@ -362,7 +368,7 @@ Commit: `refactor(app): read data paths from AppPaths`.
 
 ### Step 5: WebView2 data folder in `data\WebView2`
 
-- [ ] `app.rs:117`: when `layout.webview_data_dir` is `Some`, call
+- [ ] `app.rs:119`: when `layout.webview_data_dir` is `Some`, call
       `.data_directory(dir)` on the sidebar `WebviewBuilder`. Installed mode: no call (D-P5).
 - [ ] Nothing changes in `pingilot-win`: services, popups (`PingilotPopupHost`) and
       `recreate_environment` all use the sidebar's environment (step 0 confirmed).
@@ -383,7 +389,7 @@ plugin still creates `%APPDATA%\dev.pingilot.portable\` on every save.
       `run()` before the Builder, step 3).
 - [ ] `src-tauri/src/window_state.rs` (portable mode): save size, position and maximized as JSON
       to `layout.window_state_file` at the two places `save_window_state` is called today
-      (`app.rs:258` close, `app.rs:271` quit). Restore in `create_main_window` where
+      (`app.rs:260` close, `app.rs:273` quit). Restore in `create_main_window` where
       `restore_state` is called (`app.rs:76`). Installed mode keeps calling the plugin there, so
       `app.rs` calls a `window_state::save(app)` / `restore(window)` that picks by mode.
 - [ ] Clamp the restored rectangle to a monitor that exists now (the folder moved to a PC with
@@ -391,8 +397,6 @@ plugin still creates `%APPDATA%\dev.pingilot.portable\` on every save.
       monitors) -> Rect` with tests (fully on-screen, off to the right, monitor gone, larger than
       every monitor, negative coordinates on a left-hand secondary monitor).
 - [ ] Unreadable or missing file -> default size, no error (same as the plugin).
-
-Commit: `feat(app): store window state in the portable data folder`.
 
 Commit: `feat(app): store window state in the portable data folder`.
 
@@ -417,32 +421,53 @@ Commit: `feat(notify): register the toast identity lazily in portable mode`.
 
 ### Step 8: Start with Windows in portable mode (D-P7)
 
-Step 0 showed the plugin can't do this well (unquoted path, no way to read the registered path,
-`StartupApproved` value left behind), so portable mode uses its own helper. Installed mode keeps
-the plugin unchanged.
+Step 0 showed `tauri-plugin-autostart` can't do this well (unquoted path, no way to read the
+registered path, `StartupApproved` value left behind). Commit `0c9a083` (the installed-mode fix)
+already replaced it in both modes, so this step only adds the portable name, the moved-folder
+repair and the machine-local setting.
 
-- [ ] `crates/pingilot-win/src/run_key.rs`, safe wrappers with `// SAFETY:` comments:
-      `read(name) -> Option<String>`, `write(name, command)`, `delete(name)` for
-      `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and `delete_startup_approved(name)`
-      for `HKCU\...\Explorer\StartupApproved\Run`. Missing values are not errors.
-- [ ] `pingilot-core::app_dirs`: `run_command(exe, args) -> String` builds the value **with the
-      exe path quoted** (`"E:\My Tools\Pingilot\Pingilot.exe" --minimized`), and
-      `parse_run_command(value) -> Option<PathBuf>` reads the exe back out (quoted or not), feeding
-      `autostart_fix`. Table tests: spaces, no spaces, unquoted legacy value, empty.
-- [ ] `settings.rs::set_autostart`: in portable mode call the helper with the name
-      `Pingilot (portable)` (`app_dirs::PORTABLE_AUTOSTART_NAME`) instead of `app.autolaunch()`;
-      do **not** write `settings.autostart` into the config. Disabling deletes both the Run value
-      and the `StartupApproved` value.
-- [ ] `get_settings` in portable mode reports `autostart` as "the Run value exists". It does not
-      read the `StartupApproved` flags: if the user disabled it in Task Manager, Task Manager is
-      where they turn it back on (say so in the help text).
-- [ ] At startup in portable mode: if the Run value exists and `autostart_fix` says `Rewrite`
-      (folder moved), write it again with the current exe.
-- [ ] The entry keeps passing `--minimized` (unchanged, `app.rs:84` reads it).
+Already in place from `0c9a083`:
+
+- [x] `crates/pingilot-win/src/run_key.rs`: `RegistryRunKey` implements
+      `pingilot_core::autostart::StartupRegistry` over `HKCU` (`run_value`, `set_run_value`,
+      `delete_run_value`, `set_startup_approved_enabled`, `delete_startup_approved`), with
+      `// SAFETY:` comments; missing values are not errors. `with_subkeys` lets its tests use
+      scratch keys under `HKCU\Software\Pingilot\Tests`.
+- [x] `pingilot-core::app_dirs::run_command(exe, args)` quotes the exe path
+      (`"E:\My Tools\Pingilot\Pingilot.exe" --minimized`); `classify_run_value(value, exe)`
+      returns `Quoted`, `Unquoted { fixed }` or `Other`.
+- [x] `pingilot-core::autostart::{enable, disable, requote_legacy}`: `enable` writes the Run and
+      `StartupApproved` values, `disable` deletes both, `requote_legacy` quotes an old unquoted
+      value for this exe. Tested against an in-memory `FakeRegistry`.
+- [x] `settings.rs::set_autostart` and `requote_legacy_autostart` (called at startup,
+      `app.rs:91`) use them with the name from `settings.rs::autostart_name`.
+
+To do:
+
+- [ ] `pingilot-core::autostart::repoint(registry, name, exe, args) -> Result<bool, _>`: if a Run
+      value exists under `name` and `classify_run_value` is not `Quoted` for `exe`, overwrite it
+      with `run_command(exe, args)` and return `true`. It writes only the Run value, never
+      `StartupApproved` (a Task Manager "Disabled" must survive, like `requote_legacy`). Only used
+      with the portable name: every value under it is ours, so `Other` means "the folder moved".
+- [ ] `settings.rs::autostart_name`: return `app_dirs::autostart_name(&paths.mode, product_name)`
+      (`AppPaths` from step 3), so `set_autostart` writes `Pingilot (portable)` in portable mode
+      with no other change.
+- [ ] Startup (`app.rs:91`): in portable mode call `autostart::repoint` instead of
+      `requote_legacy` (no older portable build ever wrote an unquoted value); installed mode
+      unchanged.
+- [ ] `set_settings` in portable mode applies the registry change but does **not** store
+      `settings.autostart` in the config; `get_settings` reports `autostart` as
+      `registry.run_value(name)?.is_some()`. It does not read the `StartupApproved` flags: if the
+      user disabled it in Task Manager, Task Manager is where they turn it back on (say so in the
+      help text).
+- [ ] The entry keeps passing `--minimized` (unchanged, `app.rs:85` reads it).
 - [ ] Settings UI: in portable mode, the toggle's help text says "On this PC only".
 
-Tests: the set/get/startup-repair logic against a fake `RunKey` trait in `src-tauri` (same
-pattern as `onepassword::Runner`), so CI covers it without touching the registry.
+Tests: `repoint` against the existing `FakeRegistry` in `autostart.rs` (missing value -> no
+write; quoted for this exe -> no write; other path -> rewritten; `StartupApproved` untouched),
+and a `RegistryRunKey` scratch-key test in `run_key.rs` for a moved folder. The
+`get_settings`/`set_settings` mode split goes through `&dyn StartupRegistry`; the core
+`FakeRegistry` is private to `autostart.rs` tests, so `src-tauri` gets its own small fake.
 
 Commit: `feat(settings): machine-local start with Windows in portable mode`.
 
@@ -488,7 +513,7 @@ Commit: `feat(app): check for WebView2 and warn about network or synced folders`
 Portable mode only, in Settings > Data.
 
 - [ ] Command `portable_remove_traces`: deletes the `Pingilot (portable)` Run value and its
-      `StartupApproved\Run` value (step 8 helpers), and
+      `StartupApproved\Run` value (`autostart::disable` with `RegistryRunKey::current_user()`), and
       `HKCU\Software\Classes\AppUserModelId\dev.pingilot.portable` (new `pingilot-win` wrapper
       `unregister_aumid`, mirroring `register_aumid`). Returns what it removed.
 - [ ] The UI confirms first, lists what will be removed, and then says: "Quit Pingilot and delete
@@ -496,8 +521,8 @@ Portable mode only, in Settings > Data.
 - [ ] Does not delete `data\`: the running app holds it open, and deleting a user's logins needs
       an explicit file-manager action.
 
-Tests: command logic with a fake registry trait (`pingilot-win` behind a small trait in
-`src-tauri`, like `onepassword::Runner`).
+Tests: command logic with fakes: the `src-tauri` fake `StartupRegistry` from step 8 for the Run
+values, and a small trait for the AUMID key (like `onepassword::Runner`).
 
 Commit: `feat(settings): remove portable registry entries from this PC`.
 
