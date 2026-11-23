@@ -246,10 +246,10 @@ pub fn repair(config: &mut Config) -> bool {
     for ws in &mut config.workspaces {
         ws.service_ids
             .retain(|id| config.services.iter().any(|s| s.id == *id) && seen.insert(*id));
-        if let Some(last) = ws.last_active_service_id {
-            if !ws.service_ids.contains(&last) {
-                ws.last_active_service_id = None;
-            }
+        if let Some(last) = ws.last_active_service_id
+            && !ws.service_ids.contains(&last)
+        {
+            ws.last_active_service_id = None;
         }
     }
     for svc in &config.services {

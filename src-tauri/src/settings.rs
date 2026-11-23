@@ -25,19 +25,17 @@ pub fn apply(app: &AppHandle, incoming: Settings) -> Result<Settings, String> {
         .map_err(|err| err.to_string())?;
 
     let hotkey_changed = new.global_hotkey != current.global_hotkey;
-    if hotkey_changed {
-        if let Err(err) = crate::hotkey::apply(app, new.global_hotkey.as_deref()) {
-            let _ = crate::hotkey::apply(app, current.global_hotkey.as_deref());
-            return Err(err);
-        }
+    if hotkey_changed && let Err(err) = crate::hotkey::apply(app, new.global_hotkey.as_deref()) {
+        let _ = crate::hotkey::apply(app, current.global_hotkey.as_deref());
+        return Err(err);
     }
-    if new.autostart != current.autostart {
-        if let Err(err) = set_autostart(app, new.autostart) {
-            if hotkey_changed {
-                let _ = crate::hotkey::apply(app, current.global_hotkey.as_deref());
-            }
-            return Err(err);
+    if new.autostart != current.autostart
+        && let Err(err) = set_autostart(app, new.autostart)
+    {
+        if hotkey_changed {
+            let _ = crate::hotkey::apply(app, current.global_hotkey.as_deref());
         }
+        return Err(err);
     }
 
     let services: Vec<_> = state.read_config().services.iter().map(|s| s.id).collect();
