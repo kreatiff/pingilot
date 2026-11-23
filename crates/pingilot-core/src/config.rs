@@ -594,13 +594,13 @@ pub fn load(path: &Path) -> Result<Loaded, ConfigError> {
         Err(_) => {}
     }
     let bak = backup_path(path);
-    if bak.exists() {
-        if let Ok(config) = read_and_migrate(&bak) {
-            return Ok(Loaded {
-                config,
-                source: LoadSource::Backup,
-            });
-        }
+    if bak.exists()
+        && let Ok(config) = read_and_migrate(&bak)
+    {
+        return Ok(Loaded {
+            config,
+            source: LoadSource::Backup,
+        });
     }
     let broken_file = broken_path(path);
     fs::rename(path, &broken_file)?;

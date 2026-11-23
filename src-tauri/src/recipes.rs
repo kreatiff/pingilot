@@ -217,13 +217,12 @@ pub fn assemble_init_scripts(
         .custom_css
         .as_deref()
         .filter(|s| !s.trim().is_empty())
+        && let Ok(css_json) = serde_json::to_string(css)
     {
-        if let Ok(css_json) = serde_json::to_string(css) {
-            let body = format!(
-                "try {{ const s = new CSSStyleSheet(); s.replaceSync({css_json}); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; }} catch (_) {{}}"
-            );
-            scripts.push(dom_ready_script(&body));
-        }
+        let body = format!(
+            "try {{ const s = new CSSStyleSheet(); s.replaceSync({css_json}); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; }} catch (_) {{}}"
+        );
+        scripts.push(dom_ready_script(&body));
     }
 
     if let Some(js) = service

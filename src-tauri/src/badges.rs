@@ -232,9 +232,9 @@ fn unread_tray_icon(base: &Image<'_>) -> Option<Image<'static>> {
                 return base.rgba().to_vec();
             };
             // Premultiply source RGBA onto pixmap before drawing the corner dot.
-            let src = base.rgba();
-            let dst = pixmap.data_mut();
-            for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            let (src, _) = base.rgba().as_chunks::<4>();
+            let (dst, _) = pixmap.data_mut().as_chunks_mut::<4>();
+            for (d, s) in dst.iter_mut().zip(src) {
                 let a = f32::from(s[3]) / 255.0;
                 d[0] = (f32::from(s[0]) * a).round() as u8;
                 d[1] = (f32::from(s[1]) * a).round() as u8;
@@ -336,9 +336,10 @@ mod tests {
 
         let px16 = render_overlay_rgba(Overlay::Count(3), 16).expect("16px overlay");
         assert_eq!(px16.len(), 16 * 16 * 4);
-        assert!(px16.chunks_exact(4).any(|p| p[3] > 0 && p[0] > 200));
+        assert!(pixels(&px16).iter().any(|p| p[3] > 0 && p[0] > 200));
         assert!(
-            px16.chunks_exact(4)
+            pixels(&px16)
+                .iter()
                 .any(|p| p[0] > 230 && p[1] > 230 && p[2] > 230 && p[3] > 230),
             "expected white glyph pixels inside 16px badge"
         );
@@ -346,7 +347,8 @@ mod tests {
         let px24 = render_overlay_rgba(Overlay::Count(42), 24).expect("24px overlay");
         assert_eq!(px24.len(), 24 * 24 * 4);
         assert!(
-            px24.chunks_exact(4)
+            pixels(&px24)
+                .iter()
                 .any(|p| p[0] > 230 && p[1] > 230 && p[2] > 230 && p[3] > 230),
             "expected white glyph pixels inside 24px badge"
         );
@@ -354,9 +356,15 @@ mod tests {
         let many = render_overlay_rgba(Overlay::Many, 24).expect("100+ overlay");
         assert_eq!(many.len(), 24 * 24 * 4);
         assert!(
-            many.chunks_exact(4)
+            pixels(&many)
+                .iter()
                 .any(|p| p[0] > 240 && p[1] > 240 && p[2] > 240)
         );
+    }
+
+    /// RGBA bytes as whole pixels.
+    fn pixels(rgba: &[u8]) -> &[[u8; 4]] {
+        rgba.as_chunks::<4>().0
     }
 
     #[test]

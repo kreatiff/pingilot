@@ -182,10 +182,11 @@ impl<H: WebviewHost> ServiceManager<H> {
             if let Err(err) = self.host.set_bounds(id, self.service_bounds()) {
                 tracing::warn!(?err, "ServiceManager: set_bounds failed on activate");
             }
-            if was_modal_open && self.active == Some(id) {
-                if let Err(err) = self.host.set_visible(id, true) {
-                    tracing::warn!(?err, "ServiceManager: set_visible failed on activate");
-                }
+            if was_modal_open
+                && self.active == Some(id)
+                && let Err(err) = self.host.set_visible(id, true)
+            {
+                tracing::warn!(?err, "ServiceManager: set_visible failed on activate");
             }
         }
         self.active = Some(id);
@@ -243,10 +244,10 @@ impl<H: WebviewHost> ServiceManager<H> {
     /// render over the service area (SPEC "UI shell").
     pub fn set_modal_open(&mut self, open: bool) {
         self.modal_open = open;
-        if let Some(id) = self.active {
-            if let Err(err) = self.host.set_visible(id, !open) {
-                tracing::warn!(?err, "ServiceManager: set_visible failed for modal");
-            }
+        if let Some(id) = self.active
+            && let Err(err) = self.host.set_visible(id, !open)
+        {
+            tracing::warn!(?err, "ServiceManager: set_visible failed for modal");
         }
     }
 
@@ -614,10 +615,10 @@ impl<H: WebviewHost> ServiceManager<H> {
     /// the next time they're activated.
     pub fn relayout(&mut self, bounds: Rect) {
         self.bounds = bounds;
-        if let Some(id) = self.active {
-            if let Err(err) = self.host.set_bounds(id, self.service_bounds()) {
-                tracing::warn!(?err, "ServiceManager: set_bounds failed during relayout");
-            }
+        if let Some(id) = self.active
+            && let Err(err) = self.host.set_bounds(id, self.service_bounds())
+        {
+            tracing::warn!(?err, "ServiceManager: set_bounds failed during relayout");
         }
     }
 

@@ -182,12 +182,13 @@ fn to_reg_sz(text: &str) -> Vec<u8> {
 
 /// A `REG_SZ` payload as text, cut at the first NUL. `None` for an odd byte count.
 fn from_reg_sz(bytes: &[u8]) -> Option<String> {
-    if bytes.len() % 2 != 0 {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
         return None;
     }
-    let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+    let units: Vec<u16> = pairs
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .take_while(|unit| *unit != 0)
         .collect();
     Some(String::from_utf16_lossy(&units))
