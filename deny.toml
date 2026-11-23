@@ -12,9 +12,10 @@ yanked = "warn"
 # `unic-*` crates (RUSTSEC-2025-0075/0080/0081/0098/0100) are Tauri's to replace.
 unmaintained = "workspace"
 # Known advisories inside Tauri's own dependency tree with no safe upgrade yet
-# (checked 18 Nov 2026, tauri 2.11.6). Revisit on every Tauri upgrade and before M5.
+# (checked 23 Nov 2026, tauri 2.11.6). Revisit on every Tauri upgrade and before M5.
+# RUSTSEC-2026-0009 (`time` < 0.3.47, reached through `cookie`) was ignored here until
+# `time` was bumped to 0.3.47.
 ignore = [
-    { id = "RUSTSEC-2026-0009", reason = "cookie 0.18 via tauri/tauri-runtime: stack-exhaustion DoS when parsing hostile cookie strings; no compatible fix" },
     { id = "RUSTSEC-2026-0194", reason = "quick-xml via plist (tauri build-time Info.plist handling, not used on Windows at runtime)" },
     { id = "RUSTSEC-2026-0195", reason = "quick-xml via plist (tauri build-time Info.plist handling, not used on Windows at runtime)" },
 ]
