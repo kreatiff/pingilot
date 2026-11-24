@@ -15,6 +15,7 @@
 //! | `toast` | M3 | Windows toasts with activation callbacks |
 //! | `overlay` | M2 | Taskbar overlay badge rendering |
 //! | `run_key` | M5 | `HKCU` `Run` and `StartupApproved` values for "Start with Windows" |
+//! | `window_icon` | M5 | The main window's large (taskbar) icon from the exe's icon resource |
 //!
 //! On non-Windows targets this crate compiles to nothing, so `cargo test`
 //! on Linux CI still covers the rest of the workspace.
@@ -29,3 +30,5 @@ pub use pingilot_core::host::WebviewHost;
 pub mod host;
 #[cfg(windows)]
 pub mod run_key;
+#[cfg(windows)]
+pub mod window_icon;

@@ -140,6 +140,8 @@ export interface ServiceSettings {
   permissions: Partial<Record<PermissionKind, PermissionDecision>>;
   appearance: Appearance;
   resources: ResourcePolicy;
+  /** `false` hides the unread count and dot for this service. */
+  showBadge: boolean;
 }
 
 export interface PermissionPrompt {
@@ -229,6 +231,10 @@ export async function updateServiceNotifications(
   prefs: NotificationPrefs,
 ): Promise<ServiceSummary> {
   return invoke<ServiceSummary>('update_service_notifications', { id, prefs });
+}
+
+export async function updateServiceBadge(id: string, show: boolean): Promise<ServiceSummary> {
+  return invoke<ServiceSummary>('update_service_badge', { id, show });
 }
 
 export async function resetServicePermissions(id: string): Promise<ServiceSettings> {

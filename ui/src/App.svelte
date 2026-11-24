@@ -14,6 +14,7 @@
     listPermissionPrompts,
     respondPermissionPrompt,
     getServiceSettings,
+    updateServiceBadge,
     updateServiceNotifications,
     updateServiceResources,
     resetServicePermissions,
@@ -89,7 +90,6 @@
   let newNotifications = $state(true);
   let addError = $state<string | null>(null);
 
-  let showDiagnostics = $state(false);
   let diagnostics = $state<DiagnosticsRow[]>([]);
   let copied = $state(false);
   let browserExitedBanner = $state(false);
@@ -115,6 +115,7 @@
     { id: 'notifications', label: 'Notifications' },
     { id: 'passwords', label: 'Passwords' },
     { id: 'performance', label: 'Performance' },
+    { id: 'diagnostics', label: 'Diagnostics' },
     { id: 'recipes', label: 'Recipes' },
     { id: 'about', label: 'About' },
   ] as const;
@@ -165,7 +166,6 @@
     if (open) {
       showAddForm = false;
       settingsService = null;
-      showDiagnostics = false;
       showSettings = false;
       removeTarget = null;
       switcherQuery = '';
@@ -227,8 +227,7 @@
       importPreview !== null ||
       pickerBar !== null ||
       showSwitcher ||
-      showSettings ||
-      showDiagnostics;
+      showSettings;
     if (want !== modalOpenSent) {
       modalOpenSent = want;
       await setModalOpen(want);
@@ -237,7 +236,7 @@
 
   async function refresh() {
     services = await listServices();
-    if (showDiagnostics) diagnostics = await getDiagnostics();
+    if (showSettings && settingsTab === 'diagnostics') diagnostics = await getDiagnostics();
     await syncModalState();
   }
 
@@ -281,7 +280,6 @@
         // Rust already switched service and showed it; drop any open dialog.
         showAddForm = false;
         settingsService = null;
-        showDiagnostics = false;
         showSettings = false;
         modalError = null;
         modalOpenSent = false;
@@ -295,7 +293,6 @@
         if (!target) return;
         showAddForm = false;
         settingsService = null;
-        showDiagnostics = false;
         removeTarget = target;
         await syncModalState();
       },
@@ -350,7 +347,6 @@
     else if (showSwitcher) void toggleSwitcher(false);
     else if (showSettings) void toggleSettings(false);
     else if (settingsService) void closeServiceSettings();
-    else if (showDiagnostics) void toggleDiagnostics(false);
     else if (showAddForm) {
       if (selectedRecipe !== null) selectedRecipe = null;
       else void toggleAddForm(false);
@@ -388,13 +384,13 @@
     if (open) {
       showAddForm = false;
       settingsService = null;
-      showDiagnostics = false;
       try {
         settings = await getSettings();
         hotkeyText = settings.global_hotkey ?? '';
         hotkeyError = await getHotkeyStatus();
         await loadConfigLocation();
         opPathText = settings?.onepassword.op_path ?? '';
+        if (settingsTab === 'diagnostics') await selectSettingsTab('diagnostics');
       } catch (err) {
         settingsError = String(err);
       }
@@ -495,7 +491,6 @@
   async function openQuitConfirm() {
     showAddForm = false;
     settingsService = null;
-    showDiagnostics = false;
     showSettings = false;
     showSwitcher = false;
     removeTarget = null;
@@ -705,7 +700,6 @@
       settingsService = null;
       modalError = null;
     }
-    showDiagnostics = false;
     showSettings = false;
     modalOpenSent = permissionPrompts.length > 0 || unresponsiveService !== null;
     await activateService(id);
@@ -799,7 +793,6 @@
     showSettings = false;
     showAddForm = false;
     settingsService = null;
-    showDiagnostics = false;
     showSwitcher = false;
     removeTarget = null;
   }
@@ -908,15 +901,13 @@
     }
   }
 
-  async function toggleDiagnostics(open: boolean) {
-    showDiagnostics = open;
-    copied = false;
-    if (open) {
-      showAddForm = false;
-      settingsService = null;
+  async function selectSettingsTab(id: (typeof SETTINGS_TABS)[number]['id']) {
+    settingsTab = id;
+    if (id === 'diagnostics') {
+      copied = false;
+      modalError = null;
       diagnostics = await getDiagnostics();
     }
-    await syncModalState();
   }
 
   async function copyDiagnostics() {
@@ -998,6 +989,17 @@
     }
   }
 
+  async function saveServiceBadge() {
+    if (!settingsService) return;
+    modalError = null;
+    try {
+      await updateServiceBadge(settingsService.id, settingsService.showBadge);
+      await refresh();
+    } catch (err) {
+      modalError = String(err);
+    }
+  }
+
   async function onResetPermissions() {
     if (!settingsService) return;
     modalError = null;
@@ -1060,11 +1062,6 @@
 
 <div class="shell">
   <nav class="rail" aria-label="Services">
-    <div class="logo" title="Pingilot">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2z" />
-      </svg>
-    </div>
     <div class="services" bind:this={servicesEl}>
       {#each services as service, i (service.id)}
         <button
@@ -1132,28 +1129,16 @@
       <button
         class="rail-btn"
         type="button"
-        data-testid="diagnostics-btn"
-        title="Diagnostics"
-        aria-label="Diagnostics"
-        onclick={() => toggleDiagnostics(!showDiagnostics)}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M5 20V10M12 20V4M19 20v-7" />
-        </svg>
-      </button>
-      <button
-        class="rail-btn"
-        type="button"
         data-testid="app-settings-btn"
         title="Settings"
         aria-label="Settings"
         onclick={() => toggleSettings(!showSettings)}
       >
         <svg viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="3" />
           <path
-            d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"
+            d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6a.5.5 0 0 0 .1-.6l-1.9-3.3a.5.5 0 0 0-.6-.2l-2.4 1a7.4 7.4 0 0 0-1.7-1l-.4-2.5a.5.5 0 0 0-.5-.4h-3.8a.5.5 0 0 0-.5.4l-.4 2.5a7.4 7.4 0 0 0-1.7 1l-2.4-1a.5.5 0 0 0-.6.2L2.5 8.8a.5.5 0 0 0 .1.6l2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6a.5.5 0 0 0-.1.6l1.9 3.3c.1.2.4.3.6.2l2.4-1c.5.4 1.1.7 1.7 1l.4 2.5c0 .2.3.4.5.4h3.8c.2 0 .5-.2.5-.4l.4-2.5c.6-.3 1.2-.6 1.7-1l2.4 1c.2.1.5 0 .6-.2l1.9-3.3a.5.5 0 0 0-.1-.6z"
           />
+          <circle cx="12" cy="12" r="3" />
         </svg>
       </button>
       <button
@@ -1474,6 +1459,15 @@
           />
           <span>Show message content in toast</span>
         </label>
+        <label class="checkbox-row">
+          <input
+            type="checkbox"
+            data-testid="show-badge"
+            bind:checked={settingsService.showBadge}
+            onchange={saveServiceBadge}
+          />
+          <span>Show unread count and dot</span>
+        </label>
       </div>
       <div class="settings-section" data-testid="sleep-section">
         <h3>Sleep</h3>
@@ -1705,7 +1699,7 @@
               class:selected={settingsTab === tab.id}
               aria-selected={settingsTab === tab.id}
               data-testid={`settings-tab-${tab.id}`}
-              onclick={() => (settingsTab = tab.id)}
+              onclick={() => void selectSettingsTab(tab.id)}
             >
               {tab.label}
             </button>
@@ -2107,8 +2101,39 @@
               />
               <small>Past this, the least recently used background services are unloaded.</small>
             </label>
-            <div class="actions">
-              <button type="button" onclick={() => toggleDiagnostics(true)}>Open diagnostics</button>
+          {:else if settingsTab === 'diagnostics'}
+            <div data-testid="diagnostics-panel">
+              <p class="meta">Memory is approximate: services can share a renderer process.</p>
+              <div class="diag-scroll">
+              <table class="diag-table">
+                <thead>
+                  <tr>
+                    <th>Service</th><th>State</th><th>Memory</th><th>Unread</th><th>Idle</th><th>Crashes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each diagnostics as row (row.id)}
+                    <tr>
+                      <td>{services.find((s) => s.id === row.id)?.name ?? row.recipeId}</td>
+                      <td><span class="pill {row.state}">{row.state}</span></td>
+                      <td>{formatBytes(row.approxMemoryBytes)}</td>
+                      <td>{row.unread}</td>
+                      <td>{formatIdle(row.idleSecs)}</td>
+                      <td>{row.crashCount}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+              </div>
+              {#if modalError}
+                <p class="error">{modalError}</p>
+              {/if}
+              <div class="actions">
+                <button type="button" class="primary" data-testid="copy-diagnostics" onclick={copyDiagnostics}>
+                  {copied ? 'Copied' : 'Copy diagnostics'}
+                </button>
+              </div>
+              <p class="meta">The copied text lists recipe types only, never names, URLs or page titles.</p>
             </div>
           {:else if settingsTab === 'recipes'}
             <ul class="perm-list recipe-list">
@@ -2181,42 +2206,6 @@
           Reload
         </button>
       </div>
-    </div>
-  {:else if showDiagnostics}
-    <div class="add-dialog diag" role="dialog" aria-label="Diagnostics" data-testid="diagnostics-dialog">
-      <div class="dialog-header">
-        <h2>Diagnostics</h2>
-        <button type="button" class="ghost" onclick={() => toggleDiagnostics(false)}>Close</button>
-      </div>
-      <p class="meta">Memory is approximate: services can share a renderer process.</p>
-      <table class="diag-table">
-        <thead>
-          <tr>
-            <th>Service</th><th>State</th><th>Memory</th><th>Unread</th><th>Idle</th><th>Crashes</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each diagnostics as row (row.id)}
-            <tr>
-              <td>{services.find((s) => s.id === row.id)?.name ?? row.recipeId}</td>
-              <td><span class="pill {row.state}">{row.state}</span></td>
-              <td>{formatBytes(row.approxMemoryBytes)}</td>
-              <td>{row.unread}</td>
-              <td>{formatIdle(row.idleSecs)}</td>
-              <td>{row.crashCount}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-      {#if modalError}
-        <p class="error">{modalError}</p>
-      {/if}
-      <div class="actions">
-        <button type="button" class="primary" data-testid="copy-diagnostics" onclick={copyDiagnostics}>
-          {copied ? 'Copied' : 'Copy diagnostics'}
-        </button>
-      </div>
-      <p class="meta">The copied text lists recipe types only, never names, URLs or page titles.</p>
     </div>
   {:else if showAddForm}
     <div class="add-dialog" role="dialog" aria-label="Add service">
@@ -2350,19 +2339,6 @@
     padding: 14px 0 12px;
     background: var(--rail-bg);
     border-right: 1px solid var(--border);
-  }
-  .logo {
-    display: grid;
-    place-items: center;
-    width: 36px;
-    height: 36px;
-    border-radius: 11px;
-    background: var(--accent-soft);
-  }
-  .logo svg {
-    width: 22px;
-    height: 22px;
-    fill: var(--accent);
   }
   .services {
     flex: 1;
@@ -2669,9 +2645,6 @@
     flex-direction: column;
     gap: 14px;
     animation: pop var(--t-slow) ease-out;
-  }
-  .add-dialog.diag {
-    width: 680px;
   }
   @keyframes pop {
     from {
@@ -3391,6 +3364,9 @@
   }
 
   /* ---- Diagnostics --------------------------------------------------- */
+  .diag-scroll {
+    overflow-x: auto;
+  }
   .diag-table {
     width: 100%;
     border-collapse: collapse;

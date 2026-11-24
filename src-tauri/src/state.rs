@@ -493,6 +493,18 @@ impl AppState {
         })
     }
 
+    /// Show or hide a service's unread count and dot. Keeps `include_in_total` as it was.
+    pub fn set_service_badge_visible(&self, id: ServiceId, show: bool) -> bool {
+        self.write_config(|cfg| {
+            let Some(svc) = cfg.services.iter_mut().find(|s| s.id == id) else {
+                return false;
+            };
+            svc.badges.direct = show;
+            svc.badges.indirect = show;
+            true
+        })
+    }
+
     pub fn set_permission_decision(
         &self,
         id: ServiceId,

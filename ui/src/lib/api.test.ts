@@ -20,6 +20,7 @@ import {
   getDiagnostics,
   getDnd,
   getServiceSettings,
+  updateServiceBadge,
   listPermissionPrompts,
   listRecipes,
   listServices,
@@ -174,6 +175,10 @@ describe('ui api wrappers', () => {
       id: 'svc-1',
       prefs: settings.notifications,
     });
+
+    invokeMock.mockResolvedValueOnce({ id: 'svc-1' });
+    await updateServiceBadge('svc-1', false);
+    expect(invokeMock).toHaveBeenCalledWith('update_service_badge', { id: 'svc-1', show: false });
 
     invokeMock.mockResolvedValueOnce({ ...settings, permissions: {} });
     await resetServicePermissions('svc-1');

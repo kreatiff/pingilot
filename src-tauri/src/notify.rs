@@ -212,11 +212,13 @@ pub fn ensure_aumid_registered(app: &tauri::AppHandle) {
             pingilot_win::host::set_process_aumid(app.config().identifier.as_str());
             return;
         }
+        const TOAST_ICON: &[u8] = include_bytes!("../icons/128x128.png");
         let icon_path = app.path().app_data_dir().ok().and_then(|dir| {
             let _ = std::fs::create_dir_all(&dir);
             let dest = dir.join("toast-icon.png");
-            if dest.exists()
-                || std::fs::write(&dest, include_bytes!("../icons/128x128.png")).is_ok()
+            // Rewrite it when the app icon has changed, not only when it is missing.
+            if std::fs::read(&dest).is_ok_and(|current| current == TOAST_ICON)
+                || std::fs::write(&dest, TOAST_ICON).is_ok()
             {
                 Some(dest)
             } else {
