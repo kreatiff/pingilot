@@ -14,6 +14,7 @@
     listPermissionPrompts,
     respondPermissionPrompt,
     getServiceSettings,
+    updateServiceBadge,
     updateServiceNotifications,
     updateServiceResources,
     resetServicePermissions,
@@ -998,6 +999,17 @@
     }
   }
 
+  async function saveServiceBadge() {
+    if (!settingsService) return;
+    modalError = null;
+    try {
+      await updateServiceBadge(settingsService.id, settingsService.showBadge);
+      await refresh();
+    } catch (err) {
+      modalError = String(err);
+    }
+  }
+
   async function onResetPermissions() {
     if (!settingsService) return;
     modalError = null;
@@ -1473,6 +1485,15 @@
             onchange={saveServiceNotifications}
           />
           <span>Show message content in toast</span>
+        </label>
+        <label class="checkbox-row">
+          <input
+            type="checkbox"
+            data-testid="show-badge"
+            bind:checked={settingsService.showBadge}
+            onchange={saveServiceBadge}
+          />
+          <span>Show unread count and dot</span>
         </label>
       </div>
       <div class="settings-section" data-testid="sleep-section">

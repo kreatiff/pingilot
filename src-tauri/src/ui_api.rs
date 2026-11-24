@@ -153,6 +153,8 @@ pub struct ServiceSettingsDto {
     pub permissions: BTreeMap<PermissionKind, Decision>,
     pub appearance: Appearance,
     pub resources: ResourcePolicy,
+    /// `false` hides this service's unread count and dot everywhere (rail, taskbar, tray).
+    pub show_badge: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -771,7 +773,36 @@ pub fn get_service_settings(
         permissions: svc.permissions.clone(),
         appearance: svc.appearance.clone(),
         resources: svc.resources,
+        show_badge: svc.badges.direct || svc.badges.indirect,
     })
+}
+
+/// Show or hide a service's unread count and dot. Hidden services also drop out of the
+/// taskbar, tray and window-title totals (`Unread::visible` zeroes them).
+#[tauri::command]
+pub async fn update_service_badge(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: ServiceId,
+    show: bool,
+) -> Result<ServiceSummary, String> {
+    if !state.set_service_badge_visible(id, show) {
+        return Err(format!("unknown service: {id}"));
+    }
+    let summary = {
+        let cfg = state.read_config();
+        let active = state.active();
+        cfg.services
+            .iter()
+            .find(|s| s.id == id)
+            .map(|svc| summarize_service(&state, svc, active))
+            .ok_or_else(|| format!("unknown service: {id}"))?
+    };
+    let _ = app.emit("service-state-changed", id);
+    let for_main = app.clone();
+    app.run_on_main_thread(move || crate::badges::sync_shell_badges(&for_main))
+        .map_err(|err| err.to_string())?;
+    Ok(summary)
 }
 
 /// Set a service's sleep policy: the global timers (`default`), its own timers (`custom`), or
@@ -831,7 +862,7 @@ pub async fn reset_service_permissions(
     state: State<'_, AppState>,
     id: ServiceId,
 ) -> Result<ServiceSettingsDto, String> {
-    let (name, notifications, stored_keys, appearance, resources) = {
+    let (name, notifications, stored_keys, appearance, resources, show_badge) = {
         let cfg = state.read_config();
         let svc = cfg
             .services
@@ -844,6 +875,7 @@ pub async fn reset_service_permissions(
             svc.permissions.keys().copied().collect::<Vec<_>>(),
             svc.appearance.clone(),
             svc.resources,
+            svc.badges.direct || svc.badges.indirect,
         )
     };
     state.reset_service_permissions(id);
@@ -872,6 +904,7 @@ pub async fn reset_service_permissions(
         permissions: BTreeMap::new(),
         appearance,
         resources,
+        show_badge,
     })
 }
 
