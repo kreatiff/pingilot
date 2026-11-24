@@ -682,10 +682,10 @@ The Svelte UI webview fills the whole window and sits under the service webviews
 | Settings: General | Start minimized, close to tray, autostart, theme, global hotkey, show in taskbar, always on top, service name in the window title, ask before quitting, download folder and what to do when a download finishes, config export and import |
 | Settings: Links | Default pop-up and link handling, link rules (pattern to service) |
 | Settings: Notifications | Do-not-disturb schedule, flash taskbar |
-| Settings: Performance | Sleep on/off, suspend and unload defaults, battery saver, memory cap, diagnostics table |
+| Settings: Performance | Sleep on/off, suspend and unload defaults, battery saver, memory cap |
 | Settings: Recipes | Installed recipes with versions and source, Open recipes folder |
 | About | Version, licenses, Ferdium MIT notices |
-| Diagnostics | Per service: state, approximate memory, unread, last active, crash count, plus a Copy diagnostics button |
+| Settings: Diagnostics | Per service: state, approximate memory, unread, last active, crash count, plus a Copy diagnostics button |
 | Settings: Passwords | 1Password on or off, op path, account, Test connection, submit after fill |
 
 **Keyboard shortcuts**: intercept them on every service controller with `AcceleratorKeyPressed`, setting `Handled = true` so the page never sees them.
