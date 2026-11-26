@@ -19,6 +19,7 @@ mod state;
 #[cfg(test)]
 mod test_support;
 mod ui_api;
+mod updater;
 
 pub fn run() {
     perf::mark_process_start();
@@ -32,6 +33,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(hotkey::plugin())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::UpdateState::default())
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(
@@ -92,9 +95,13 @@ pub fn run() {
             portability::set_config_location,
             ui_api::reorder_service,
             ui_api::remove_service,
+            updater::get_pending_update,
+            updater::check_for_update,
+            updater::install_update,
         ])
         .setup(|app| {
             app::create_main_window(app.handle())?;
+            updater::start(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())

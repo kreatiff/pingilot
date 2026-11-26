@@ -11,6 +11,12 @@ Detailed steps live in the per-milestone files under `docs/testing/`.
 - [ ] **Code signing.** No certificate means SmartScreen warns on every install. Get one, or
   document the gap in the release notes.
 - [ ] **Project licence.** Only if the source is published (default: MIT OR Apache-2.0).
+- [ ] **Updater signing key.** Add the GitHub secret `TAURI_SIGNING_PRIVATE_KEY` (contents of
+  `~/.tauri/pingilot.key`). Back the key up: if it is lost, installed copies can never update.
+  The public half is in `src-tauri/tauri.conf.json`.
+- [ ] **Updater end-to-end.** Tag `v0.1.0` and install it, bump `version` in the root
+  `Cargo.toml`, tag `v0.1.1`; within the check interval (or Settings > About > Check for
+  updates) the ribbon appears, "Update and restart" installs and relaunches on 0.1.1.
 
 ## 2. M4: resource management (`docs/testing/M4.md`)
 

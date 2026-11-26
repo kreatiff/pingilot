@@ -58,6 +58,12 @@
     uiReady,
     rankServices,
     getHotkeyStatus,
+    getPendingUpdate,
+    checkForUpdate,
+    installUpdate,
+    onUpdateEvents,
+    type UpdateInfo,
+    type UpdateProgress,
     type AppSettings,
     type DiagnosticsRow,
     type AppInfo,
@@ -108,6 +114,55 @@
   let unlistenM3: UnlistenFn | null = null;
   let unlistenShortcut: UnlistenFn | null = null;
   let unlistenMenu: UnlistenFn | null = null;
+  let unlistenUpdate: UnlistenFn | null = null;
+
+  // ---- Updates (GitHub Releases) ------------------------------------------
+  let update = $state<UpdateInfo | null>(null);
+  let updateDismissed = $state(false);
+  let updateBusy = $state(false);
+  let updateProgress = $state<UpdateProgress | null>(null);
+  let updateError = $state<string | null>(null);
+  let updateCheckMessage = $state<string | null>(null);
+  const updateVisible = $derived(update !== null && !updateDismissed);
+  const updatePercent = $derived(
+    updateProgress && updateProgress.total
+      ? Math.min(100, Math.round((updateProgress.downloaded / updateProgress.total) * 100))
+      : null,
+  );
+
+  async function onInstallUpdate() {
+    updateBusy = true;
+    updateError = null;
+    updateProgress = null;
+    try {
+      await installUpdate();
+    } catch (err) {
+      updateError = typeof err === 'string' ? err : 'The update failed. Try again later.';
+      updateBusy = false;
+    }
+  }
+
+  async function onDismissUpdate() {
+    updateDismissed = true;
+    await syncBannerInset();
+  }
+
+  async function onCheckUpdate() {
+    updateCheckMessage = 'Checking…';
+    try {
+      const found = await checkForUpdate();
+      if (found) {
+        update = found;
+        updateDismissed = false;
+        updateCheckMessage = `Version ${found.version} is available.`;
+      } else {
+        updateCheckMessage = 'Pingilot is up to date.';
+      }
+    } catch {
+      updateCheckMessage = 'Could not check for updates.';
+    }
+    await syncBannerInset();
+  }
 
   const SETTINGS_TABS = [
     { id: 'general', label: 'General' },
@@ -311,6 +366,21 @@
       browserExitedBanner = true;
       await syncBannerInset();
     });
+    unlistenUpdate = await onUpdateEvents({
+      available: async (info) => {
+        if (update?.version !== info.version) updateDismissed = false;
+        update = info;
+        await syncBannerInset();
+      },
+      progress: (p) => {
+        updateProgress = p;
+      },
+      installing: () => {
+        updateProgress = null;
+      },
+    });
+    update = await getPendingUpdate();
+    if (update) await syncBannerInset();
     unlistenM3 = await onM3Events(
       async (prompt) => {
         if (!permissionPrompts.some((p) => p.requestId === prompt.requestId)) {
@@ -335,6 +405,7 @@
     unlistenDisk?.();
     unlistenImported?.();
     unlistenBar?.();
+    unlistenUpdate?.();
   });
 
   // Escape closes the dialogs that are safe to dismiss. A permission request
@@ -708,13 +779,21 @@
   }
 
   async function syncBannerInset() {
-    const banner = browserExitedBanner || diskChangeBanner ? BANNER_HEIGHT : 0;
-    await setTopInset(banner + (barVisible ? FILL_BAR_HEIGHT : 0));
+    await setTopInset(bannerOffset() + (barVisible ? FILL_BAR_HEIGHT : 0));
+  }
+
+  /** Height taken by the stacked banners: the update ribbon, then the engine/config one. */
+  function bannerOffset(): number {
+    return (
+      (updateVisible ? BANNER_HEIGHT : 0) +
+      (browserExitedBanner || diskChangeBanner ? BANNER_HEIGHT : 0)
+    );
   }
 
   // The strip shrinks the service area like a banner does, so the page is not covered.
   $effect(() => {
     void barVisible;
+    void updateVisible;
     void syncBannerInset();
   });
 
@@ -1153,11 +1232,46 @@
     </div>
   </nav>
 
+  {#if updateVisible && update}
+    <div
+      class="banner update-banner"
+      role="status"
+      data-testid="update-banner"
+      style:height="{BANNER_HEIGHT}px"
+    >
+      <span>
+        {#if updateBusy}
+          {updateError ??
+            (updatePercent !== null
+              ? `Downloading Pingilot ${update.version}… ${updatePercent}%`
+              : `Updating to Pingilot ${update.version}…`)}
+        {:else}
+          {updateError ?? `Pingilot ${update.version} is available.`}
+        {/if}
+      </span>
+      <span class="banner-actions">
+        <button
+          type="button"
+          class="primary"
+          data-testid="update-install"
+          disabled={updateBusy && !updateError}
+          onclick={onInstallUpdate}
+        >
+          {updateError ? 'Retry' : 'Update and restart'}
+        </button>
+        {#if !updateBusy || updateError}
+          <button type="button" data-testid="update-dismiss" onclick={onDismissUpdate}>Later</button>
+        {/if}
+      </span>
+    </div>
+  {/if}
+
   {#if browserExitedBanner}
     <div
       class="banner"
       role="status"
       data-testid="browser-exited-banner"
+      style:top="{updateVisible ? BANNER_HEIGHT : 0}px"
       style:height="{BANNER_HEIGHT}px"
     >
       <span>The browser engine restarted. Your services are reloading.</span>
@@ -1170,7 +1284,7 @@
       class="fillbar"
       role="status"
       data-testid="fill-bar"
-      style:top="{browserExitedBanner || diskChangeBanner ? BANNER_HEIGHT : 0}px"
+      style:top="{bannerOffset()}px"
       style:height="{FILL_BAR_HEIGHT}px"
     >
       {#if activeBar.kind === 'available'}
@@ -1217,6 +1331,7 @@
       class="banner"
       role="status"
       data-testid="disk-change-banner"
+      style:top="{updateVisible ? BANNER_HEIGHT : 0}px"
       style:height="{BANNER_HEIGHT}px"
     >
       <span>The config file was changed outside Pingilot.</span>
@@ -2161,6 +2276,14 @@
                 Bundled service recipes are adapted from the Ferdium project and used under the MIT
                 licence. Other third-party code is listed below.
               </p>
+              <div class="actions">
+                <button type="button" data-testid="check-update" onclick={onCheckUpdate}>
+                  Check for updates
+                </button>
+                {#if updateCheckMessage}
+                  <span class="meta" role="status">{updateCheckMessage}</span>
+                {/if}
+              </div>
               <div class="actions">
                 <button type="button" data-testid="show-licenses" onclick={toggleLicenses}>
                   {licensesText === null ? 'Show third-party licences' : 'Hide third-party licences'}

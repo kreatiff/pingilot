@@ -287,6 +287,48 @@ export async function onBrowserProcessExited(onExit: () => void): Promise<Unlist
   return listen('browser-process-exited', onExit);
 }
 
+export interface UpdateInfo {
+  version: string;
+  notes: string | null;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
+}
+
+/** The update the background check already found, if any. */
+export async function getPendingUpdate(): Promise<UpdateInfo | null> {
+  try {
+    return await invoke<UpdateInfo | null>('get_pending_update');
+  } catch {
+    return null;
+  }
+}
+
+/** Manual check. Resolves to null when up to date; rejects with a message on failure. */
+export async function checkForUpdate(): Promise<UpdateInfo | null> {
+  return invoke<UpdateInfo | null>('check_for_update');
+}
+
+/** Downloads, verifies and installs. The app exits and the installer relaunches it. */
+export async function installUpdate(): Promise<void> {
+  await invoke('install_update');
+}
+
+export async function onUpdateEvents(handlers: {
+  available: (info: UpdateInfo) => void;
+  progress: (progress: UpdateProgress) => void;
+  installing: () => void;
+}): Promise<UnlistenFn> {
+  const offs = await Promise.all([
+    listen<UpdateInfo>('update-available', (e) => handlers.available(e.payload)),
+    listen<UpdateProgress>('update-progress', (e) => handlers.progress(e.payload)),
+    listen('update-installing', () => handlers.installing()),
+  ]);
+  return () => offs.forEach((off) => off());
+}
+
 /** Subscribe to permission prompt and DND events pushed by Rust. */
 export async function onM3Events(
   onPermissionPrompt: (prompt: PermissionPrompt) => void,

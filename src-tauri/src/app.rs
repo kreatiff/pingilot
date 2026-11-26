@@ -289,9 +289,13 @@ fn watch_layout(window: &tauri::window::Window) {
     });
 }
 
+pub fn save_window_state(app: &AppHandle) {
+    let _ = app.save_window_state(WINDOW_STATE_FLAGS);
+}
+
 /// Save the window state and exit. The tray's Quit and the confirm dialog both end here.
 pub fn quit_app(app: &AppHandle) {
-    let _ = app.save_window_state(WINDOW_STATE_FLAGS);
+    save_window_state(app);
     app.exit(0);
 }
 
