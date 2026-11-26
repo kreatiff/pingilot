@@ -1083,6 +1083,21 @@ pub mod runtime {
         let _ = app_handle.emit("service-state-changed", id);
     }
 
+    /// Close every service webview before the update installer runs (see
+    /// `ServiceManager::unload_for_update`). Must run on the UI thread.
+    pub fn unload_for_update(app_handle: &AppHandle) -> usize {
+        let state = app_handle.state::<AppState>();
+        let count =
+            with_manager(|m| m.unload_for_update(&state, std::time::Instant::now())).unwrap_or(0);
+        flush_side_effects(app_handle);
+        count
+    }
+
+    /// The installer did not start: reopen the services closed by `unload_for_update`.
+    pub fn restore_after_failed_update() {
+        with_manager(|m| m.restore_now(std::time::Instant::now()));
+    }
+
     /// Tell every live service the new preferred colour scheme.
     pub fn apply_theme(app_handle: &AppHandle, dark: bool) {
         let state = app_handle.state::<AppState>();

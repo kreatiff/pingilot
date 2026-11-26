@@ -35,6 +35,8 @@ pub enum UiNotice {
 /// How long after recreating the environment to restore services; the
 /// recreation completes asynchronously.
 const RESTORE_DELAY: Duration = Duration::from_secs(1);
+/// Services closed for an update come back by themselves if the installer never takes over.
+const FAILSAFE_RESTORE: Duration = Duration::from_secs(90);
 const MIB: u64 = 1024 * 1024;
 
 struct Restore {
@@ -228,23 +230,7 @@ impl<H: WebviewHost> ServiceManager<H> {
                 if self.res.restore.is_some() {
                     return; // every controller reports it; handle once
                 }
-                let mut ids = state.loaded_service_ids();
-                ids.sort_by_key(|id| self.active != Some(*id));
-                for id in &ids {
-                    self.bridge.reset(*id);
-                    state.remove_prompts_for_service(*id);
-                    self.res.watchdog.reset(*id);
-                    self.drive(
-                        state,
-                        *id,
-                        lifecycle::Event::BrowserProcessExited,
-                        no_sink(),
-                    );
-                }
-                self.res.suspend_inflight.clear();
-                self.res.probes.clear();
-                self.res.probe_due.clear();
-                self.res.reload_due.clear();
+                let ids = self.close_all_services(state);
                 if let Err(err) = self.host.recreate_environment() {
                     tracing::warn!(?err, "resource: recreate_environment failed");
                 }
@@ -255,6 +241,54 @@ impl<H: WebviewHost> ServiceManager<H> {
                 });
                 self.res.notices.push(UiNotice::BrowserExited);
             }
+        }
+    }
+
+    /// Close every live service webview and forget their timers. Returns the ids that were
+    /// loaded, active service first, so a caller can bring them back.
+    fn close_all_services(&mut self, state: &AppState) -> Vec<ServiceId> {
+        let mut ids = state.loaded_service_ids();
+        ids.sort_by_key(|id| self.active != Some(*id));
+        for id in &ids {
+            self.bridge.reset(*id);
+            state.remove_prompts_for_service(*id);
+            self.res.watchdog.reset(*id);
+            self.drive(
+                state,
+                *id,
+                lifecycle::Event::BrowserProcessExited,
+                no_sink(),
+            );
+        }
+        self.res.suspend_inflight.clear();
+        self.res.probes.clear();
+        self.res.probe_due.clear();
+        self.res.reload_due.clear();
+        ids
+    }
+
+    /// Close every service webview cleanly before an update installer ends the process, so
+    /// WebView2 can write cookies and storage to disk instead of being killed mid-write.
+    /// The services come back after `FAILSAFE_RESTORE` unless `restore_now` runs first (the
+    /// install failed); if the install succeeds the process exits before that.
+    pub fn unload_for_update(&mut self, state: &AppState, now: Instant) -> usize {
+        if self.res.restore.is_some() {
+            return 0;
+        }
+        let ids = self.close_all_services(state);
+        let count = ids.len();
+        self.res.restore = Some(Restore {
+            due: now + FAILSAFE_RESTORE,
+            active: self.active,
+            ids,
+        });
+        count
+    }
+
+    /// The install did not start: bring the closed services back on the next tick.
+    pub fn restore_now(&mut self, now: Instant) {
+        if let Some(restore) = self.res.restore.as_mut() {
+            restore.due = now;
         }
     }
 
@@ -633,6 +667,46 @@ mod tests {
             "active restored"
         );
         assert_eq!(f.state.lifecycle(f.a), Lifecycle::Loading, "preloaded");
+    }
+
+    #[test]
+    fn update_closes_every_webview_without_touching_the_environment() {
+        let mut f = fixture();
+        let t0 = Instant::now();
+        assert_eq!(f.manager.unload_for_update(&f.state, t0), 2);
+        assert_eq!(f.state.lifecycle(f.a), Lifecycle::Unloaded);
+        assert_eq!(f.state.lifecycle(f.b), Lifecycle::Unloaded);
+        assert_eq!(count(&f, &HostCall::RecreateEnvironment), 0);
+        // A second call while already closed is a no-op.
+        assert_eq!(f.manager.unload_for_update(&f.state, t0), 0);
+
+        // Nothing comes back while the installer is taking over...
+        f.manager.tick(&f.state, t0 + secs(30), &sink());
+        assert_eq!(f.state.lifecycle(f.b), Lifecycle::Unloaded);
+    }
+
+    #[test]
+    fn failed_update_reopens_services_active_first() {
+        let mut f = fixture();
+        let t0 = Instant::now();
+        f.manager.unload_for_update(&f.state, t0);
+        f.manager.restore_now(t0 + secs(5));
+        f.manager.tick(&f.state, t0 + secs(5), &sink());
+        assert_eq!(
+            f.state.lifecycle(f.b),
+            Lifecycle::Loading,
+            "active restored"
+        );
+        assert_eq!(f.state.lifecycle(f.a), Lifecycle::Loading, "preloaded");
+    }
+
+    #[test]
+    fn update_failsafe_reopens_services_if_the_installer_never_starts() {
+        let mut f = fixture();
+        let t0 = Instant::now();
+        f.manager.unload_for_update(&f.state, t0);
+        f.manager.tick(&f.state, t0 + secs(120), &sink());
+        assert_eq!(f.state.lifecycle(f.b), Lifecycle::Loading);
     }
 
     #[test]

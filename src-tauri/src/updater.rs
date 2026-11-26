@@ -136,6 +136,7 @@ pub async fn install_update(app: AppHandle, state: State<'_, UpdateState>) -> Re
                 // Installer is about to launch and the process will exit.
                 crate::app::save_window_state(&done_app);
                 let _ = done_app.emit("update-installing", ());
+                close_services_before_install(&done_app);
             },
         )
         .await;
@@ -144,5 +145,51 @@ pub async fn install_update(app: AppHandle, state: State<'_, UpdateState>) -> Re
         .installing
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = false;
+    if result.is_err() {
+        // The installer never took over: reopen the services we closed.
+        reopen_services(&app);
+    }
     result.map_err(|e| e.to_string())
+}
+
+/// How long to wait after closing the webviews for WebView2 to write cookies and storage.
+/// There is no completion signal for that write, so this is a fixed grace period.
+#[cfg(windows)]
+const FLUSH_GRACE: Duration = Duration::from_secs(2);
+
+/// Close every service webview, then give WebView2 a moment to persist cookies and
+/// storage, so the installer ending the process does not cut a write short.
+fn close_services_before_install(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = app.clone();
+        let queued = app.run_on_main_thread(move || {
+            let count = crate::services::manager::runtime::unload_for_update(&handle);
+            let _ = tx.send(count);
+        });
+        if queued.is_err() {
+            tracing::warn!("update: could not close services before install");
+            return;
+        }
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(count) => {
+                tracing::info!("update: closed {count} services before install");
+                std::thread::sleep(FLUSH_GRACE);
+            }
+            Err(_) => tracing::warn!("update: timed out closing services before install"),
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+fn reopen_services(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        let _ =
+            app.run_on_main_thread(crate::services::manager::runtime::restore_after_failed_update);
+    }
+    #[cfg(not(windows))]
+    let _ = app;
 }
