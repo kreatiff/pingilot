@@ -9,6 +9,12 @@ Built in Rust on [Tauri 2](https://tauri.app) and Microsoft WebView2.
 The name blends "ping" with Vingilot, the ship that carries Eärendil's star
 across the sky in *The Silmarillion*.
 
+## Download
+
+Get the installer from the [latest release](https://github.com/kreatiff/pingilot/releases/latest)
+(Windows 10 or 11; download the `*-setup.exe` file). Once installed, Pingilot
+checks for new releases itself and offers to update in place.
+
 ## Status
 
 Early scaffold. See [`docs/SPEC.md`](docs/SPEC.md) for the full technical spec
