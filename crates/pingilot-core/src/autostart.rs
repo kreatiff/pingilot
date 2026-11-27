@@ -97,6 +97,37 @@ pub fn requote_legacy(
     }
 }
 
+/// Point the entry at `exe` when it starts some other copy of the program (a dev build, or an
+/// older install elsewhere), keeping it on. Returns `true` when it rewrote the value.
+///
+/// The caller decides when this copy may claim the entry: only the installed copy, and only
+/// while "Start with Windows" is on. A missing entry is left missing (the setting decides
+/// whether one exists), and an entry already starting `exe` is left as it is.
+pub fn claim(
+    registry: &dyn StartupRegistry,
+    name: &str,
+    exe: &Path,
+    args: &[&str],
+) -> Result<bool, AutostartError> {
+    let Some(value) = registry.run_value(name)? else {
+        return Ok(false);
+    };
+    match app_dirs::classify_run_value(&value, exe) {
+        RunValue::Quoted => Ok(false),
+        RunValue::Unquoted { .. } | RunValue::Other => {
+            enable(registry, name, exe, args)?;
+            Ok(true)
+        }
+    }
+}
+
+/// Whether `exe` is an installed copy: the NSIS installer puts `uninstall.exe` beside it, and a
+/// build under `target\` has none.
+pub fn is_installed_copy(exe: &Path) -> bool {
+    exe.parent()
+        .is_some_and(|dir| dir.join("uninstall.exe").is_file())
+}
+
 #[cfg(test)]
 mod fake {
     use super::*;
@@ -296,5 +327,65 @@ mod tests {
         requote_legacy(&reg, "Pingilot", &exe()).unwrap();
         // The user turned it off in Task Manager; fixing the path must not switch it back on.
         assert_eq!(reg.approved.borrow().get("Pingilot").unwrap()[0], 3);
+    }
+
+    const DEV_EXE: &str = r"H:\dev\pingilot\target\release\pingilot.exe";
+
+    #[test]
+    fn claim_repoints_an_entry_that_starts_another_copy() {
+        let reg = FakeRegistry::default();
+        enable(&reg, "Pingilot", Path::new(DEV_EXE), &[MINIMIZED_ARG]).unwrap();
+        assert!(claim(&reg, "Pingilot", &exe(), &[MINIMIZED_ARG]).unwrap());
+        assert_eq!(
+            reg.run.borrow().get("Pingilot").unwrap(),
+            &format!("\"{EXE}\" --minimized")
+        );
+        assert_eq!(
+            reg.approved.borrow().get("Pingilot").unwrap(),
+            &STARTUP_APPROVED_ENABLED.to_vec()
+        );
+    }
+
+    #[test]
+    fn claim_leaves_an_entry_already_starting_this_copy() {
+        let reg = FakeRegistry::default();
+        reg.run
+            .borrow_mut()
+            .insert("Pingilot".into(), format!("\"{EXE}\" --minimized"));
+        assert!(!claim(&reg, "Pingilot", &exe(), &[MINIMIZED_ARG]).unwrap());
+        // Not re-marked approved: a user who disabled it in Task Manager keeps that choice.
+        assert!(reg.approved.borrow().is_empty());
+    }
+
+    #[test]
+    fn claim_never_creates_a_missing_entry() {
+        let reg = FakeRegistry::default();
+        assert!(!claim(&reg, "Pingilot", &exe(), &[MINIMIZED_ARG]).unwrap());
+        assert!(reg.run.borrow().is_empty());
+        assert!(reg.approved.borrow().is_empty());
+    }
+
+    #[test]
+    fn claim_reports_a_failed_write() {
+        let reg = FakeRegistry::default();
+        reg.run
+            .borrow_mut()
+            .insert("Pingilot".into(), format!("\"{DEV_EXE}\" --minimized"));
+        let reg = FakeRegistry {
+            fail_set_run: true,
+            ..reg
+        };
+        assert!(claim(&reg, "Pingilot", &exe(), &[MINIMIZED_ARG]).is_err());
+    }
+
+    #[test]
+    fn installed_copy_is_the_one_with_an_uninstaller_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("pingilot.exe");
+        std::fs::write(&exe, b"").unwrap();
+        assert!(!is_installed_copy(&exe));
+        std::fs::write(dir.path().join("uninstall.exe"), b"").unwrap();
+        assert!(is_installed_copy(&exe));
+        assert!(!is_installed_copy(Path::new("pingilot.exe")));
     }
 }
