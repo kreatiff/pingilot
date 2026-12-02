@@ -1799,18 +1799,18 @@
       {/if}
     </div>
   {:else if showSettings && settings}
-    <div class="add-dialog settings-dialog" role="dialog" aria-label="Settings" data-testid="settings-dialog">
-      <div class="dialog-header">
-        <h2>Settings</h2>
-        <button type="button" class="ghost" onclick={() => toggleSettings(false)}>Close</button>
-      </div>
-      <div class="settings-body">
-        <div class="tabs" role="tablist" aria-label="Settings sections">
+    <div class="settings-screen" role="region" aria-label="Settings" data-testid="settings-dialog">
+      <nav class="settings-nav" aria-label="Settings sections">
+        <div class="settings-nav-header">
+          <span>Settings</span>
+          <button type="button" class="ghost" onclick={() => toggleSettings(false)}>✕</button>
+        </div>
+        <div role="tablist" aria-label="Settings sections">
           {#each SETTINGS_TABS as tab (tab.id)}
             <button
               type="button"
               role="tab"
-              class="tab"
+              class="settings-nav-item"
               class:selected={settingsTab === tab.id}
               aria-selected={settingsTab === tab.id}
               data-testid={`settings-tab-${tab.id}`}
@@ -1820,7 +1820,8 @@
             </button>
           {/each}
         </div>
-        <div class="tab-panel" role="tabpanel">
+      </nav>
+      <div class="settings-pane" role="tabpanel">
           {#if settingsTab === 'general'}
             <label class="checkbox-row">
               <input type="checkbox" bind:checked={settings.autostart} onchange={saveSettings} />
@@ -2294,7 +2295,6 @@
               {/if}
             </div>
           {/if}
-        </div>
       </div>
       {#if settingsError}
         <p class="error">{settingsError}</p>
@@ -3080,42 +3080,64 @@
     gap: 8px;
     align-items: center;
   }
-  .settings-dialog {
-    width: 640px;
+  .settings-screen {
+    display: flex;
+    align-self: stretch;
+    background: var(--bg);
+    overflow: hidden;
   }
-  .settings-body {
-    display: grid;
-    grid-template-columns: 150px 1fr;
-    gap: 18px;
-    min-height: 300px;
-  }
-  .tabs {
+  .settings-nav {
+    width: 168px;
+    flex-shrink: 0;
+    overflow-y: auto;
+    border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    padding: 0;
+    background: var(--rail-bg);
   }
-  .add-dialog button.tab {
+  .settings-nav-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px 8px;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .settings-nav-item {
     text-align: left;
     border: none;
     background: transparent;
     color: var(--muted);
-    padding: 8px 10px;
-    border-radius: var(--radius-md);
+    padding: 8px 14px;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    width: 100%;
+    border-radius: 0;
   }
-  .add-dialog button.tab:hover {
+  .settings-nav-item:hover {
     background: var(--hover);
     color: var(--text);
   }
-  .add-dialog button.tab.selected {
+  .settings-nav-item.selected {
     background: var(--accent-soft);
     color: var(--text);
     font-weight: 600;
   }
-  .tab-panel {
+  .settings-pane {
+    flex: 1;
+    overflow-y: auto;
+    min-width: 0;
+    padding: 20px 24px;
     display: flex;
     flex-direction: column;
     gap: 14px;
-    min-width: 0;
   }
   .field select,
   .field input[type='number'] {
