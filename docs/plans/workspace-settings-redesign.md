@@ -1,6 +1,6 @@
 # Workspace settings redesign ("Option A": master and detail)
 
-Status: in progress. Frontend only; the data model (name + `image` + `color`) is unchanged.
+Status: built; live verification pending (checked in a browser harness with a mocked backend: layout, dirty guard, Escape, drag reorder, icon search). Frontend only; the data model (name + `image` + `color`) is unchanged.
 
 ## Goal
 
