@@ -32,3 +32,17 @@ export function countLabel(count: number): string {
   if (count <= 0) return '';
   return count > 99 ? '99+' : String(count);
 }
+
+/** The generated colour of `workspaceColor` as `#rrggbb`, for code that needs channels. */
+export function workspaceColorHex(id: string): string {
+  const match = workspaceColor(id).match(/hsl\((\d+) /);
+  const h = match ? Number(match[1]) : 0;
+  const s = 0.55;
+  const l = 0.42;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => {
+    const k = (n + h / 30) % 12;
+    return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+  };
+  return `#${[f(0), f(8), f(4)].map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+}
