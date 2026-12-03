@@ -1,6 +1,6 @@
 # Icon library and workspace colours
 
-Status: built; live verification pending. `ui/dist` gains two lazy chunks (four lazy chunks, about 17 MB raw and 5.7 MB gzipped in total).
+Status: built; live verification pending. `ui/dist` gains four lazy chunks (about 17 MB raw, 5.7 MB gzipped).
 
 ## Goal
 
