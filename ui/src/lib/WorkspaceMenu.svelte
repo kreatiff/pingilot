@@ -6,6 +6,8 @@
     updateWorkspace,
     type WorkspaceSummary,
   } from './api';
+  import { SWATCHES, inkFor } from './appearance';
+  import IconPicker from './IconPicker.svelte';
   import {
     ICON_CHOICES,
     countLabel,
@@ -29,6 +31,9 @@
   let editing = $state<string | null>(null);
   let name = $state('');
   let icon = $state<string | null>(null);
+  let image = $state<string | null>(null);
+  let color = $state<string | null>(null);
+  let showLogos = $state(false);
   let error = $state<string | null>(null);
   let confirmRemove = $state(false);
 
@@ -42,6 +47,9 @@
     editing = ws.id;
     name = ws.name;
     icon = ws.icon;
+    image = ws.image;
+    color = ws.color;
+    showLogos = false;
     error = null;
     confirmRemove = false;
   }
@@ -50,6 +58,9 @@
     editing = 'new';
     name = '';
     icon = null;
+    image = null;
+    color = null;
+    showLogos = false;
     error = null;
     confirmRemove = false;
   }
@@ -64,9 +75,9 @@
     error = null;
     try {
       if (editing === 'new') {
-        editing = await addWorkspace(name, icon);
+        editing = await addWorkspace(name, { icon, image, color });
       } else if (editing) {
-        await updateWorkspace(editing, name, icon);
+        await updateWorkspace(editing, name, { icon, image, color });
       }
       await onchanged();
     } catch (err) {
@@ -135,7 +146,7 @@
         class:selected={editing === ws.id}
         onclick={() => startEdit(ws)}
       >
-        {@render mark(ws.id, ws.name, ws.icon)}
+        {@render mark(ws.id, ws.name, ws.icon, ws.image, ws.color)}
         <span class="ws-name">{ws.name}</span>
       </button>
     {/each}
@@ -171,7 +182,7 @@
                 onclick={() => onswitch(ws.id)}
               >
                 <span class="ws-check" aria-hidden="true">{ws.isActive ? '✓' : ''}</span>
-                {@render mark(ws.id, ws.name, ws.icon)}
+                {@render mark(ws.id, ws.name, ws.icon, ws.image, ws.color)}
                 <span class="ws-name">{ws.name}</span>
                 {#if ws.unreadDirect > 0}
                   <span class="ws-unread">{countLabel(ws.unreadDirect)}</span>
@@ -203,11 +214,28 @@
 
 {/if}
 
-{#snippet mark(id: string, label: string, emoji: string | null)}
-  {#if emoji}
-    <span class="ws-mark emoji" aria-hidden="true">{emoji}</span>
+{#snippet mark(
+  id: string,
+  label: string,
+  emoji: string | null,
+  picture: string | null,
+  tile: string | null,
+)}
+  {#if picture}
+    <span class="ws-mark image" style:background={tile ?? undefined} aria-hidden="true">
+      <img src={picture} alt="" draggable="false" />
+    </span>
+  {:else if emoji}
+    <span class="ws-mark emoji" style:background={tile ?? undefined} aria-hidden="true">
+      {emoji}
+    </span>
   {:else}
-    <span class="ws-mark" style:background={workspaceColor(id)} aria-hidden="true">
+    <span
+      class="ws-mark"
+      style:background={tile ?? workspaceColor(id)}
+      style:color={inkFor(tile)}
+      aria-hidden="true"
+    >
       {workspaceInitial(label)}
     </span>
   {/if}
@@ -215,7 +243,7 @@
 
 {#snippet editor(id: string)}
   <div class="ws-fields">
-    <span class="ws-mark-wrap">{@render mark(id, name || '?', icon)}</span>
+    <span class="ws-mark-wrap">{@render mark(id, name || '?', icon, image, color)}</span>
     <!-- svelte-ignore a11y_autofocus -->
     <input
       type="text"
@@ -252,6 +280,58 @@
       </button>
     {/each}
   </div>
+  <div class="ws-colors" role="group" aria-label="Background colour" data-testid="workspace-colors">
+    <span class="ws-label">Colour</span>
+    <button
+      type="button"
+      class="ws-swatch none"
+      class:selected={color === null}
+      title="Automatic"
+      aria-label="Automatic colour"
+      onclick={() => (color = null)}
+    ></button>
+    {#each SWATCHES as swatch (swatch)}
+      <button
+        type="button"
+        class="ws-swatch"
+        class:selected={color === swatch}
+        style:background={swatch}
+        title={swatch}
+        aria-label={`Colour ${swatch}`}
+        onclick={() => (color = swatch)}
+      ></button>
+    {/each}
+    <label class="ws-swatch custom" title="Custom colour">
+      <input
+        type="color"
+        aria-label="Custom colour"
+        value={color ?? '#3b82f6'}
+        oninput={(e) => (color = e.currentTarget.value)}
+      />
+    </label>
+  </div>
+  <div class="ws-logo-row">
+    <button
+      type="button"
+      data-testid="workspace-logos"
+      aria-expanded={showLogos}
+      onclick={() => (showLogos = !showLogos)}
+    >
+      {showLogos ? 'Hide logos' : 'Choose a logo...'}
+    </button>
+    {#if image}
+      <button type="button" onclick={() => (image = null)}>Remove logo</button>
+    {/if}
+  </div>
+  {#if showLogos}
+    <IconPicker
+      background={color}
+      onpick={(picked) => {
+        image = picked;
+        showLogos = false;
+      }}
+    />
+  {/if}
   <input
     type="text"
     class="ws-input small"
@@ -501,6 +581,62 @@
     color: #fff;
     font-size: 13px;
     font-weight: 650;
+  }
+  .ws-mark.image {
+    padding: 3px;
+    box-sizing: border-box;
+  }
+  .ws-mark.image img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .ws-colors {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+  }
+  .ws-label {
+    flex: 1 0 100%;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .ws-swatch {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    box-sizing: border-box;
+    border: 1px solid var(--border-strong);
+    border-radius: 50%;
+    cursor: pointer;
+  }
+  .ws-swatch.none {
+    background:
+      linear-gradient(135deg, transparent 45%, var(--muted) 45%, var(--muted) 55%, transparent 55%),
+      var(--bg);
+  }
+  .ws-swatch.selected {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .ws-swatch.custom {
+    position: relative;
+    display: block;
+    background: conic-gradient(#ef4444, #f2b544, #22c55e, #06b6d4, #8b5cf6, #ec4899, #ef4444);
+    overflow: hidden;
+  }
+  .ws-swatch.custom input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .ws-logo-row {
+    display: flex;
+    gap: 6px;
   }
   .ws-mark.emoji {
     background: var(--hover);

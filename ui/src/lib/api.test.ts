@@ -20,7 +20,9 @@ import {
   getDiagnostics,
   getDnd,
   getServiceSettings,
+  addWorkspace,
   listWorkspaces,
+  updateWorkspace,
   moveServiceToWorkspace,
   switchWorkspace,
   updateServiceBadge,
@@ -102,6 +104,18 @@ describe('ui api wrappers', () => {
     invokeMock.mockResolvedValueOnce('svc-1');
     expect(await switchWorkspace('ws-2')).toBe('svc-1');
     expect(invokeMock).toHaveBeenCalledWith('switch_workspace', { id: 'ws-2' });
+
+    const look = { icon: null, image: 'data:image/png;base64,AA==', color: '#112233' };
+    invokeMock.mockResolvedValueOnce('ws-3');
+    expect(await addWorkspace('Play', look)).toBe('ws-3');
+    expect(invokeMock).toHaveBeenCalledWith('add_workspace', { name: 'Play', ...look });
+    invokeMock.mockResolvedValueOnce(undefined);
+    await updateWorkspace('ws-3', 'Play', look);
+    expect(invokeMock).toHaveBeenCalledWith('update_workspace', {
+      id: 'ws-3',
+      name: 'Play',
+      ...look,
+    });
 
     invokeMock.mockResolvedValueOnce(undefined);
     await moveServiceToWorkspace('svc-1', 'ws-2');

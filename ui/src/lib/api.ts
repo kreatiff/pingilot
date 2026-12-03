@@ -98,11 +98,22 @@ export interface AddServiceInput {
   workspaceId?: string | null;
 }
 
+/** How a workspace looks: an emoji, a logo or picture, and a chip colour. */
+export interface WorkspaceLook {
+  icon: string | null;
+  image: string | null;
+  color: string | null;
+}
+
 export interface WorkspaceSummary {
   id: string;
   name: string;
   /** A single emoji, or null for the first-letter fallback. */
   icon: string | null;
+  /** Rasterised logo or picture (PNG data URL); wins over `icon`. */
+  image: string | null;
+  /** Chip background as `#rrggbb`, or null for the generated colour. */
+  color: string | null;
   serviceCount: number;
   enabledCount: number;
   unreadDirect: number;
@@ -193,16 +204,16 @@ export async function listWorkspaces(): Promise<WorkspaceSummary[]> {
 }
 
 /** Rejects with a message the UI can show (empty name, bad icon, too many). */
-export async function addWorkspace(name: string, icon: string | null): Promise<string> {
-  return invoke<string>('add_workspace', { name, icon });
+export async function addWorkspace(name: string, look: WorkspaceLook): Promise<string> {
+  return invoke<string>('add_workspace', { name, ...look });
 }
 
 export async function updateWorkspace(
   id: string,
   name: string,
-  icon: string | null,
+  look: WorkspaceLook,
 ): Promise<void> {
-  await invoke('update_workspace', { id, name, icon });
+  await invoke('update_workspace', { id, name, ...look });
 }
 
 /** Returns the id of the workspace that received the removed one's services. */

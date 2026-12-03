@@ -82,6 +82,7 @@
     type UnlistenFn,
   } from './lib/api';
   import { formatBytes, formatDiagnostics, formatIdle } from './lib/diagnostics';
+  import IconPicker from './lib/IconPicker.svelte';
   import WorkspaceMenu from './lib/WorkspaceMenu.svelte';
   import {
     countLabel,
@@ -487,6 +488,8 @@
       else void toggleAddForm(false);
     }
   }
+
+  let showLogoPicker = $state(false);
 
   async function saveAppearance(next?: Partial<typeof EMPTY_APPEARANCE>) {
     if (!settingsService) return;
@@ -1179,7 +1182,7 @@
     try {
       let workspaceId = newWorkspaceId || null;
       if (newWorkspaceId === NEW_WORKSPACE) {
-        workspaceId = await addWorkspace(newWorkspaceName, null);
+        workspaceId = await addWorkspace(newWorkspaceName, { icon: null, image: null, color: null });
       }
       const id = await addService({
         workspaceId,
@@ -1236,12 +1239,27 @@
         aria-expanded={showWorkspaceMenu}
         onclick={() => toggleWorkspaceMenu(!showWorkspaceMenu)}
       >
-        {#if chipWorkspace.icon}
-          <span class="ws-chip-mark emoji" aria-hidden="true">{chipWorkspace.icon}</span>
+        {#if chipWorkspace.image}
+          <span
+            class="ws-chip-mark image"
+            style:background={chipWorkspace.color ?? undefined}
+            aria-hidden="true"
+          >
+            <img src={chipWorkspace.image} alt="" draggable="false" />
+          </span>
+        {:else if chipWorkspace.icon}
+          <span
+            class="ws-chip-mark emoji"
+            style:background={chipWorkspace.color ?? undefined}
+            aria-hidden="true"
+          >
+            {chipWorkspace.icon}
+          </span>
         {:else}
           <span
             class="ws-chip-mark"
-            style:background={workspaceColor(chipWorkspace.id)}
+            style:background={chipWorkspace.color ?? workspaceColor(chipWorkspace.id)}
+            style:color={inkFor(chipWorkspace.color)}
             aria-hidden="true"
           >
             {workspaceInitial(chipWorkspace.name)}
@@ -1829,6 +1847,14 @@
                     onchange={onPickIconFile}
                   />
                 </label>
+                <button
+                  type="button"
+                  data-testid="icon-logos"
+                  aria-expanded={showLogoPicker}
+                  onclick={() => (showLogoPicker = !showLogoPicker)}
+                >
+                  {showLogoPicker ? 'Hide logos' : 'Choose a logo...'}
+                </button>
                 {#if settingsService.appearance.image}
                   <button type="button" onclick={() => saveAppearance({ image: null })}>
                     Remove picture
@@ -1838,6 +1864,15 @@
             </div>
           </div>
         </div>
+        {#if showLogoPicker}
+          <IconPicker
+            background={settingsService.appearance.background}
+            onpick={async (picked) => {
+              await saveAppearance({ image: picked });
+              showLogoPicker = false;
+            }}
+          />
+        {/if}
         <div class="field">
           <span>Background</span>
           <div class="swatches" role="group" aria-label="Background colour">
@@ -2704,8 +2739,16 @@
     font-weight: 650;
     pointer-events: none;
   }
+  .ws-chip-mark.image {
+    padding: 3px;
+    box-sizing: border-box;
+  }
+  .ws-chip-mark.image img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
   .ws-chip-mark.emoji {
-    background: transparent;
     font-size: 16px;
     line-height: 1;
   }

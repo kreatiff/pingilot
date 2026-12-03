@@ -7,6 +7,8 @@ function ws(over: Partial<WorkspaceSummary>): WorkspaceSummary {
     id: 'a',
     name: 'A',
     icon: null,
+    image: null,
+    color: null,
     serviceCount: 0,
     enabledCount: 0,
     unreadDirect: 0,
