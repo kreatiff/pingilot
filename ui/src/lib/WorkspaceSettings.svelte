@@ -369,7 +369,7 @@
                   autocomplete="off"
                   bind:value={name}
                 />
-                <span class="ws-help">Shown on the rail chip and in the switcher</span>
+                <span class="ws-help">Shown in the rail and in the switcher</span>
               </label>
             </div>
           </div>
