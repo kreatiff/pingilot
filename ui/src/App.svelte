@@ -83,14 +83,16 @@
   } from './lib/api';
   import { formatBytes, formatDiagnostics, formatIdle } from './lib/diagnostics';
   import ServiceSettingsScreen from './lib/ServiceSettings.svelte';
-  import WorkspaceRail from './lib/WorkspaceRail.svelte';
+  import RailFolder from './lib/RailFolder.svelte';
+  import RailServiceTile from './lib/RailServiceTile.svelte';
   import WorkspaceSettings from './lib/WorkspaceSettings.svelte';
   import {
-    countLabel,
-    otherUnread,
-    workspaceColor,
-    workspaceInitial,
-  } from './lib/workspace';
+    accountLabel,
+    accountLetters,
+    buildRail,
+    focusOrder,
+    nextFocus,
+  } from './lib/rail';
   import { inkFor } from './lib/appearance';
   import { formatPermissionKind } from './lib/serviceSettings';
 
@@ -98,8 +100,13 @@
   let services = $state<ServiceSummary[]>([]);
   let workspaces = $state<WorkspaceSummary[]>([]);
   let allServices = $state<ServiceSummary[]>([]);
-  // The workspace list open under the chip in the rail.
-  let showWorkspaceMenu = $state(false);
+  // The one workspace folder open in the rail (null: all collapsed). Follows the active workspace.
+  let openWorkspaceId = $state<string | null>(null);
+  let lastActiveWorkspaceId: string | null = null;
+  // The small menu behind the rail's "+": add service, new workspace, manage workspaces.
+  let showAddMenu = $state(false);
+  // Roving focus inside the rail: the one tile that is a tab stop.
+  let railFocusKey = $state<string | null>(null);
   // The workspace settings screen: a workspace id, 'new', or null when closed.
   let workspaceEditId = $state<string | null>(null);
   let newWorkspaceId = $state('');
@@ -237,7 +244,37 @@
   );
   const workspaceNames = $derived(new Map(workspaces.map((w) => [w.id, w.name])));
   const chipWorkspace = $derived(workspaces.find((w) => w.isActive) ?? workspaces[0] ?? null);
-  const elsewhere = $derived(otherUnread(workspaces));
+  const railModel = $derived(
+    buildRail({ workspaces, services: allServices, openWorkspaceId }),
+  );
+  const recipeNames = $derived(new Map(recipes.map((r) => [r.id, r.name])));
+  const railOrder = $derived(focusOrder(railModel));
+  // Same-app disambiguation, per workspace: two Gmail accounts get W and P.
+  const accountLetterMap = $derived(
+    new Map(
+      railModel.folders.flatMap((f) => [...accountLetters(f.services, recipeNames)]),
+    ),
+  );
+  const letterFor = (service: ServiceSummary) => accountLetterMap.get(service.id) ?? null;
+  /** The account part of a name ("Work" in "Gmail Work"); nothing when it just repeats the name. */
+  function labelFor(service: ServiceSummary): string | undefined {
+    const label = accountLabel(service.name, recipeNames.get(service.recipeId));
+    return label && label.toLowerCase() !== service.name.trim().toLowerCase() ? label : undefined;
+  }
+  // Keep a valid tab stop: the active service, else the first tile.
+  const railTabStop = $derived(
+    railFocusKey && railOrder.includes(railFocusKey)
+      ? railFocusKey
+      : (railOrder.find((k) => k === `s:${activeService?.id}`) ?? railOrder[0] ?? null),
+  );
+  // When the active workspace changes (switch, toast click, shortcut), its folder opens.
+  $effect(() => {
+    const id = chipWorkspace?.id ?? null;
+    if (id !== lastActiveWorkspaceId) {
+      lastActiveWorkspaceId = id;
+      openWorkspaceId = id;
+    }
+  });
 
   async function updateSwitcher() {
     const candidates = allServices
@@ -251,7 +288,7 @@
     switcherIndex = 0;
   }
 
-  type Screen = 'addForm' | 'settings' | 'switcher' | 'workspaceEdit' | 'serviceSettings';
+  type Screen = 'addForm' | 'addMenu' | 'settings' | 'switcher' | 'workspaceEdit' | 'serviceSettings';
 
   /** Close every screen except `keep`, so only one is ever open. */
   function closeOverlays(keep: Screen | null = null) {
@@ -259,12 +296,13 @@
       showAddForm = false;
       addError = null;
     }
+    if (keep !== 'addMenu') showAddMenu = false;
     if (keep !== 'settings') showSettings = false;
     if (keep !== 'switcher') showSwitcher = false;
     if (keep !== 'serviceSettings') settingsService = null;
     if (keep !== 'workspaceEdit') workspaceEditId = null;
     removeTarget = null;
-    showWorkspaceMenu = false;
+    showAddMenu = false;
     modalError = null;
   }
 
@@ -294,14 +332,22 @@
   }
 
   // ---- Workspaces ------------------------------------------------------------
-  async function toggleWorkspaceMenu(open: boolean) {
-    // With a single workspace there is nothing to switch to; Manage workspaces is in the footer.
-    showWorkspaceMenu = open && workspaces.length > 1;
-    if (showWorkspaceMenu) workspaces = await listWorkspaces();
+  async function toggleAddMenu(open: boolean) {
+    if (!open) {
+      showAddMenu = false;
+      await syncModalState();
+      return;
+    }
+    afterEditors(() => {
+      void (async () => {
+        closeOverlays('addMenu');
+        showAddMenu = true;
+        await syncModalState();
+      })();
+    });
   }
 
   async function openWorkspaceEditor(id: string | null) {
-    showWorkspaceMenu = false;
     if (id === null) {
       workspaceEditId = null;
       await syncModalState();
@@ -330,9 +376,19 @@
     } catch (err) {
       modalError = String(err);
     }
-    showWorkspaceMenu = false;
     workspaceEditId = null;
     await refresh();
+  }
+
+  /** Click on a collapsed folder: activate that workspace and open its folder. */
+  async function onExpandFolder(id: string) {
+    openWorkspaceId = id;
+    await onSwitchWorkspace(id);
+  }
+
+  /** Click on an open folder's header: collapse it. The active service does not change. */
+  function onCollapseFolder() {
+    openWorkspaceId = null;
   }
 
   async function pickSwitcher(id: string) {
@@ -380,6 +436,7 @@
   async function syncModalState() {
     const want =
       showAddForm ||
+      showAddMenu ||
       settingsService !== null ||
       permissionPrompts.length > 0 ||
       unresponsiveService !== null ||
@@ -397,7 +454,11 @@
   }
 
   async function refresh() {
-    [services, workspaces] = await Promise.all([listServices(), listWorkspaces()]);
+    [services, workspaces, allServices] = await Promise.all([
+      listServices(),
+      listWorkspaces(),
+      listAllServices(),
+    ]);
     if (showSettings && settingsTab === 'diagnostics') diagnostics = await getDiagnostics();
     await syncModalState();
   }
@@ -530,7 +591,7 @@
       const close = () => void closeServiceSettings();
       if (serviceSettingsRef) serviceSettingsRef.guarded(close);
       else close();
-    } else if (showWorkspaceMenu) void toggleWorkspaceMenu(false);
+    } else if (showAddMenu) void toggleAddMenu(false);
     else if (showSwitcher) void toggleSwitcher(false);
     else if (showSettings) void toggleSettings(false);
     else if (showAddForm) {
@@ -792,7 +853,6 @@
       suppressClick = false;
       return;
     }
-    showWorkspaceMenu = false;
     if (!service.enabled) {
       // A disabled service has nothing to show: offer its menu, which has Enable.
       void showServiceMenu(service.id);
@@ -803,7 +863,6 @@
 
   function onServiceContextMenu(event: MouseEvent, id: string) {
     event.preventDefault();
-    showWorkspaceMenu = false;
     void showServiceMenu(id);
   }
 
@@ -811,29 +870,57 @@
     node.focus();
   }
 
-  function initial(name: string): string {
-    return name.trim().charAt(0).toUpperCase() || '?';
-  }
-
   function svgDataUrl(svg: string): string {
     return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
   }
 
-  // SPEC "UI shell": dimmed when Unloaded, a small moon when Suspended, a
-  // warning mark when Crashed, greyed when Disabled.
-  function stateBadge(service: ServiceSummary): string {
-    if (!service.enabled) return '⏻';
-    switch (service.state) {
-      case 'suspended':
-        return '🌙';
-      case 'crashed':
-        return '⚠';
-      default:
-        if (service.capturingMedia) return '🎙';
-        if (service.audible) return '🔊';
-        if (!service.notificationsEnabled) return '🔇';
-        return '';
-    }
+  // ---- Rail keyboard: one tab stop, Up/Down/Home/End roving ---------------------------
+  function onRailKeydown(event: KeyboardEvent) {
+    const target = (event.target as HTMLElement).closest<HTMLElement>('[data-rail-key]');
+    if (!target || event.altKey || event.ctrlKey || event.metaKey) return;
+    const next = nextFocus(railOrder, target.dataset.railKey ?? null, event.key);
+    if (next === null) return;
+    event.preventDefault();
+    railFocusKey = next;
+    servicesEl?.querySelector<HTMLElement>(`[data-rail-key="${next}"]`)?.focus();
+  }
+
+  function onRailFocusIn(event: FocusEvent) {
+    const key = (event.target as HTMLElement).closest<HTMLElement>('[data-rail-key]')?.dataset
+      .railKey;
+    if (key) railFocusKey = key;
+  }
+
+  // Fade the scrolling middle region's edges only when there is more to see.
+  let fadeTop = $state(false);
+  let fadeBottom = $state(false);
+  function updateFades() {
+    if (!servicesEl) return;
+    fadeTop = servicesEl.scrollTop > 2;
+    fadeBottom = servicesEl.scrollTop + servicesEl.clientHeight < servicesEl.scrollHeight - 2;
+  }
+  $effect(() => {
+    void railModel;
+    void services;
+    if (!servicesEl) return;
+    queueMicrotask(updateFades);
+    const observer = new ResizeObserver(updateFades);
+    observer.observe(servicesEl);
+    return () => observer.disconnect();
+  });
+
+  /** The "+" menu's "Add service": into the workspace on screen. */
+  async function onMenuAddService() {
+    showAddMenu = false;
+    await openAddForm();
+  }
+  async function onMenuNewWorkspace() {
+    showAddMenu = false;
+    await openWorkspaceEditor('new');
+  }
+  async function onMenuManageWorkspaces() {
+    showAddMenu = false;
+    await openWorkspaceEditor(chipWorkspace?.id ?? 'new');
   }
 
   async function toggleAddForm(open: boolean) {
@@ -1196,99 +1283,52 @@
 {/if}
 
 <div class="shell">
-  <nav class="rail" aria-label="Services">
-    {#if chipWorkspace}
-      <button
-        type="button"
-        class="ws-chip"
-        class:muted={workspaces.length < 2}
-        data-testid="workspace-chip"
-        title={`Workspace: ${chipWorkspace.name}`}
-        aria-label={`Workspace: ${chipWorkspace.name}. Change workspace`}
-        aria-expanded={showWorkspaceMenu}
-        onclick={() => toggleWorkspaceMenu(!showWorkspaceMenu)}
-      >
-        {#if chipWorkspace.image}
-          <span
-            class="ws-chip-mark image"
-            style:background={chipWorkspace.color ?? undefined}
-            aria-hidden="true"
-          >
-            <img src={chipWorkspace.image} alt="" draggable="false" />
-          </span>
+  <nav class="rail" aria-label="Rail">
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="rail-scroll"
+      role="group"
+      aria-label="Workspaces and services"
+      class:fade-top={fadeTop}
+      class:fade-bottom={fadeBottom}
+      bind:this={servicesEl}
+      onscroll={updateFades}
+      onkeydown={onRailKeydown}
+      onfocusin={onRailFocusIn}
+    >
+      {#each railModel.folders as folder (folder.workspace.id)}
+        {#if railModel.flat}
+          <div class="flat">
+            {#each folder.services as service, i (service.id)}
+              {@render serviceTile(service, i)}
+            {/each}
+          </div>
         {:else}
-          <span
-            class="ws-chip-mark"
-            style:background={chipWorkspace.color ?? workspaceColor(chipWorkspace.id)}
-            style:color={inkFor(chipWorkspace.color)}
-            aria-hidden="true"
-          >
-            {workspaceInitial(chipWorkspace.name)}
-          </span>
+          <RailFolder
+            {folder}
+            focusKey={railTabStop}
+            tile={serviceTile}
+            ontoggle={onCollapseFolder}
+            onexpand={() => onExpandFolder(folder.workspace.id)}
+            onadd={() => toggleAddForm(true)}
+          />
         {/if}
-        <svg class="ws-chevron" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M7 10l5 5 5-5" />
-        </svg>
-        {#if workspaces.length > 1 && elsewhere.direct > 0}
-          <span class="unread-badge" data-testid="workspace-chip-unread">
-            {countLabel(elsewhere.direct)}
-          </span>
-        {:else if workspaces.length > 1 && elsewhere.indirect > 0}
-          <span class="unread-dot" aria-hidden="true"></span>
-        {/if}
-      </button>
-      {#if showWorkspaceMenu && workspaces.length > 1}
-        <WorkspaceRail {workspaces} onswitch={onSwitchWorkspace} />
-      {/if}
-    {/if}
-    <div class="services" bind:this={servicesEl}>
-      {#each services as service, i (service.id)}
-        <button
-          type="button"
-          class="service"
-          class:active={service.active}
-          class:dimmed={service.state === 'unloaded' || service.state === 'disabled'}
-          class:disabled={!service.enabled}
-          class:dragging={dragId === service.id}
-          style:background={service.appearance.background ?? undefined}
-          class:drop-before={dragId !== null && dragId !== service.id && dropIndex === i && i < dragFrom}
-          class:drop-after={dragId !== null && dragId !== service.id && dropIndex === i && i > dragFrom}
-          style:transform={dragId === service.id ? `translateY(${dragDy}px) scale(0.96)` : undefined}
-          title={service.enabled ? service.name : `${service.name} (disabled)`}
-          aria-label={service.name}
-          aria-current={service.active ? 'true' : undefined}
-          onclick={() => onServiceClick(service)}
-          oncontextmenu={(e) => onServiceContextMenu(e, service.id)}
-          onpointerdown={(e) => onServicePointerDown(e, service.id)}
-          onpointermove={onServicePointerMove}
-          onpointerup={onServicePointerUp}
-          onpointercancel={onServicePointerUp}
-        >
-          {#if service.appearance.image}
-            <img class="custom-icon" src={service.appearance.image} alt="" draggable="false" />
-          {:else if service.appearance.text}
-            <span class="avatar" style:color={inkFor(service.appearance.background)}>
-              {service.appearance.text}
-            </span>
-          {:else if service.iconSvg}
-            <img class="recipe-icon" src={svgDataUrl(service.iconSvg)} alt="" draggable="false" />
-          {:else}
-            <span class="avatar" style:color={inkFor(service.appearance.background)}>
-              {initial(service.name)}
-            </span>
-          {/if}
-          {#if service.directCount > 0}
-            <span class="unread-badge">{service.unreadLabel}</span>
-          {:else if service.indirectCount > 0}
-            <span class="unread-dot" aria-hidden="true"></span>
-          {/if}
-          {#if stateBadge(service)}
-            <span class="badge" aria-hidden="true">{stateBadge(service)}</span>
-          {/if}
-        </button>
       {/each}
     </div>
+    <div class="rail-divider" aria-hidden="true"></div>
     <div class="rail-footer">
+      <button
+        class="rail-btn add"
+        type="button"
+        data-testid="rail-add"
+        title="Add"
+        aria-label="Add service or workspace"
+        aria-haspopup="dialog"
+        aria-expanded={showAddMenu}
+        onclick={() => toggleAddMenu(!showAddMenu)}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+      </button>
       <button
         class="rail-btn"
         class:dnd-active={dnd.enabled}
@@ -1308,19 +1348,6 @@
       <button
         class="rail-btn"
         type="button"
-        data-testid="manage-workspaces-btn"
-        title="Manage workspaces"
-        aria-label="Manage workspaces"
-        onclick={() => openWorkspaceEditor(chipWorkspace?.id ?? 'new')}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 3l9 5-9 5-9-5 9-5z" />
-          <path d="M3 13l9 5 9-5" />
-        </svg>
-      </button>
-      <button
-        class="rail-btn"
-        type="button"
         data-testid="app-settings-btn"
         title="Settings"
         aria-label="Settings"
@@ -1333,17 +1360,27 @@
           <circle cx="12" cy="12" r="3" />
         </svg>
       </button>
-      <button
-        class="add"
-        type="button"
-        title="Add service"
-        aria-label="Add service"
-        onclick={() => toggleAddForm(!showAddForm)}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-      </button>
     </div>
   </nav>
+
+  {#snippet serviceTile(service: ServiceSummary, i: number)}
+    <RailServiceTile
+      {service}
+      index={i}
+      label={labelFor(service)}
+      letter={letterFor(service)}
+      focusKey={railTabStop}
+      dragging={dragId === service.id}
+      dropBefore={dragId !== null && dragId !== service.id && dropIndex === i && i < dragFrom}
+      dropAfter={dragId !== null && dragId !== service.id && dropIndex === i && i > dragFrom}
+      {dragDy}
+      onclick={() => onServiceClick(service)}
+      oncontextmenu={(e) => onServiceContextMenu(e, service.id)}
+      onpointerdown={(e) => onServicePointerDown(e, service.id)}
+      onpointermove={onServicePointerMove}
+      onpointerup={onServicePointerUp}
+    />
+  {/snippet}
 
   {#if updateVisible && update}
     <div
@@ -1574,6 +1611,27 @@
       {#if importError}
         <p class="error">{importError}</p>
       {/if}
+      </div>
+    </div>
+  {:else if showAddMenu}
+    <div class="add-dialog add-menu" role="dialog" aria-label="Add" data-testid="add-menu">
+      <div class="dialog-header">
+        <h2>Add</h2>
+        <button type="button" class="ghost" onclick={() => toggleAddMenu(false)}>Cancel</button>
+      </div>
+      <div class="menu-list">
+        <button type="button" data-testid="menu-add-service" use:focusOnMount onclick={onMenuAddService}>
+          Add service
+          {#if chipWorkspace && workspaces.length > 1}
+            <span class="menu-hint">to {chipWorkspace.name}</span>
+          {/if}
+        </button>
+        <button type="button" data-testid="menu-new-workspace" onclick={onMenuNewWorkspace}>
+          New workspace
+        </button>
+        <button type="button" data-testid="menu-manage-workspaces" onclick={onMenuManageWorkspaces}>
+          Manage workspaces
+        </button>
       </div>
     </div>
   {:else if pickerBar}
@@ -2413,75 +2471,45 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
-    padding: 14px 0 12px;
+    min-height: 0;
+    padding: 10px 0;
+    box-sizing: border-box;
     background: var(--rail-bg);
     border-right: 1px solid var(--border);
   }
-  .ws-chip {
-    position: relative;
-    flex: none;
-    width: 46px;
+  /* The folders scroll; the bar is hidden and the edges fade when there is more to see. */
+  .rail-scroll {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2px;
-    padding: 0;
-    border: 0;
-    border-radius: 12px;
-    background: transparent;
-    color: var(--muted);
-    cursor: pointer;
-    transition:
-      color var(--t) ease,
-      opacity var(--t) ease;
-  }
-  .ws-chip:hover,
-  .ws-chip[aria-expanded='true'] {
-    color: var(--text);
-  }
-  /* With one workspace the chip only advertises that workspaces exist. */
-  .ws-chip.muted {
-    opacity: 0.6;
-  }
-  .ws-chip.muted:hover {
-    opacity: 1;
-  }
-  .ws-chip-mark {
-    width: 100%;
-    height: 38px;
-    display: grid;
-    place-items: center;
+    gap: 8px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 8px 0;
     box-sizing: border-box;
-    border-radius: 12px;
-    color: #fff;
-    font-size: 17px;
-    font-weight: 650;
-    pointer-events: none;
+    scrollbar-width: none;
   }
-  .ws-chip-mark.image {
-    padding: 5px;
-    /* Fixed 1fr track: an auto track grows to the image's natural size and spills out of the bottom. */
-    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  .rail-scroll::-webkit-scrollbar {
+    display: none;
   }
-  .ws-chip-mark.image img {
-    width: 100%;
-    height: 100%;
-    min-height: 0;
-    min-width: 0;
-    object-fit: contain;
+  .rail-scroll.fade-top {
+    mask-image: linear-gradient(to bottom, transparent 0, #000 14px);
   }
-  .ws-chip[aria-expanded='true'] .ws-chevron {
-    transform: rotate(180deg);
+  .rail-scroll.fade-bottom {
+    mask-image: linear-gradient(to top, transparent 0, #000 14px);
   }
-  .ws-chevron {
-    width: 12px;
-    height: 12px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+  .rail-scroll.fade-top.fade-bottom {
+    mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+  }
+  /* One workspace: no folder chrome, just the services. */
+  .flat {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
   }
   .switcher-workspace {
     margin-left: auto;
@@ -2489,176 +2517,25 @@
     font-size: 11px;
     color: var(--muted);
   }
-  .services {
-    flex: 1;
-    min-height: 0;
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    align-items: center;
-    overflow-y: auto;
-    overflow-x: hidden;
-    padding: 6px 0;
-    scrollbar-width: thin;
-  }
-  .service {
-    position: relative;
+  .rail-divider {
     flex: none;
-    width: 42px;
-    height: 42px;
-    border-radius: 12px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--text);
-    cursor: pointer;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    transition:
-      background-color var(--t) ease,
-      border-color var(--t) ease,
-      transform var(--t) ease,
-      opacity var(--t) ease;
-  }
-  .service:hover {
-    background: var(--hover);
-    transform: translateY(-1px);
-  }
-  .service:active {
-    transform: none;
-  }
-  .service.active {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-  }
-  /* Active marker on the rail's inner edge. */
-  .service.active::before {
-    content: '';
-    position: absolute;
-    left: -11px;
-    top: 9px;
-    bottom: 9px;
-    width: 3px;
-    border-radius: 0 3px 3px 0;
-    background: var(--accent);
-  }
-  .service.dimmed {
-    opacity: 0.5;
-  }
-  .service.dimmed:hover {
-    opacity: 0.8;
-  }
-  .service.disabled {
-    filter: grayscale(1);
-    cursor: default;
-  }
-  .service.dragging {
-    opacity: 0.85;
-    cursor: grabbing;
-    z-index: 2;
-    box-shadow: var(--shadow);
-    transition: none;
-  }
-  /* Insertion marker in the gap where the dragged icon will land. */
-  .service.drop-before::after,
-  .service.drop-after::after {
-    content: '';
-    position: absolute;
-    left: 2px;
-    right: 2px;
-    height: 3px;
-    border-radius: 3px;
-    background: var(--accent-strong);
-    box-shadow: 0 0 0 2px var(--accent-soft);
-  }
-  .service.drop-before::after {
-    top: -7px;
-  }
-  .service.drop-after::after {
-    bottom: -7px;
-  }
-  .service {
-    touch-action: none;
-    user-select: none;
-  }
-  .custom-icon {
-    width: 30px;
-    height: 30px;
-    display: block;
-    border-radius: 7px;
-    object-fit: cover;
-    pointer-events: none;
-    -webkit-user-drag: none;
-  }
-  .recipe-icon {
-    width: 24px;
-    height: 24px;
-    display: block;
-    /* The button must be the pointer target: a draggable <img> starts a native
-       drag, which cancels the pointer events the reorder relies on. */
-    pointer-events: none;
-    -webkit-user-drag: none;
-  }
-  .avatar {
-    pointer-events: none;
-    font-weight: 600;
-    font-size: 16px;
-  }
-  .unread-badge {
-    position: absolute;
-    top: -5px;
-    right: -6px;
-    min-width: 16px;
-    height: 16px;
-    box-sizing: border-box;
-    padding: 0 4px;
-    border-radius: 999px;
-    background: var(--danger-solid);
-    color: #fff;
-    font-size: 10px;
-    font-weight: 700;
-    line-height: 16px;
-    text-align: center;
-    box-shadow: 0 0 0 2px var(--rail-bg);
-  }
-  .unread-dot {
-    position: absolute;
-    top: -3px;
-    right: -3px;
-    width: 10px;
-    height: 10px;
-    border-radius: 999px;
-    background: var(--danger-solid);
-    box-shadow: 0 0 0 2px var(--rail-bg);
-  }
-  .badge {
-    position: absolute;
-    bottom: -5px;
-    right: -5px;
-    width: 16px;
-    height: 16px;
-    display: grid;
-    place-items: center;
-    border-radius: 999px;
-    background: var(--rail-bg);
-    border: 1px solid var(--border);
-    font-size: 9px;
-    line-height: 1;
+    width: 28px;
+    height: 1px;
+    margin: 8px 0;
+    background: var(--border);
   }
   .rail-footer {
+    flex: none;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 4px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border);
-    width: 40px;
   }
   .rail-btn {
-    width: 36px;
+    width: 44px;
     height: 34px;
-    border-radius: 9px;
+    box-sizing: border-box;
+    border-radius: 10px;
     border: 1px solid transparent;
     background: transparent;
     color: var(--muted);
@@ -2670,8 +2547,7 @@
       background-color var(--t) ease,
       color var(--t) ease;
   }
-  .rail-btn svg,
-  .add svg {
+  .rail-btn svg {
     width: 18px;
     height: 18px;
     fill: none;
@@ -2688,38 +2564,34 @@
     background: var(--accent-soft);
     color: var(--accent-strong);
   }
-  .add {
-    width: 42px;
-    height: 42px;
-    margin-top: 4px;
-    border-radius: 12px;
+  .rail-btn.add {
     border: 1px dashed var(--border-strong);
-    background: transparent;
-    color: var(--muted);
-    cursor: pointer;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    transition:
-      border-color var(--t) ease,
-      color var(--t) ease,
-      background-color var(--t) ease;
   }
-  .add svg {
-    width: 20px;
-    height: 20px;
-  }
-  .add:hover {
+  .rail-btn.add:hover,
+  .rail-btn.add[aria-expanded='true'] {
     border-color: var(--accent);
     color: var(--accent-strong);
     background: var(--accent-soft);
   }
+  .add-menu .menu-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .add-menu .menu-list button {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    text-align: left;
+  }
+  .menu-hint {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
+  }
 
   /* Keyboard focus is always visible; mouse clicks don't draw a ring. */
-  .service:focus-visible,
-  .ws-chip:focus-visible,
   .rail-btn:focus-visible,
-  .add:focus-visible,
   .catalog-item:focus-visible,
   .settings-pane button:focus-visible,
   .add-dialog button:focus-visible,

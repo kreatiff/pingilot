@@ -79,7 +79,7 @@ function toHex([r, g, b]: Rgb): string {
 }
 
 function luminanceOf(rgb: Rgb): number {
-  const [r, g, b] = rgb.map((v) => {
+  const [r = 0, g = 0, b = 0] = rgb.map((v) => {
     const c = v / 255;
     return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   });
@@ -88,12 +88,13 @@ function luminanceOf(rgb: Rgb): number {
 
 /** WCAG contrast ratio between two opaque colours. */
 export function contrastRatio(a: Rgb, b: Rgb): number {
-  const [hi, lo] = [luminanceOf(a), luminanceOf(b)].sort((x, y) => y - x);
-  return (hi + 0.05) / (lo + 0.05);
+  const la = luminanceOf(a);
+  const lb = luminanceOf(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
 function mix(from: Rgb, to: Rgb, t: number): Rgb {
-  return [0, 1, 2].map((i) => from[i] + (to[i] - from[i]) * t) as Rgb;
+  return [0, 1, 2].map((i) => from[i]! + (to[i]! - from[i]!) * t) as Rgb;
 }
 
 export interface WorkspaceTints {

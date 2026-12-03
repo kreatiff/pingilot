@@ -31,28 +31,30 @@ const two = [ws('home', { isActive: true }), ws('work')];
 const all = [svc('a', 'home'), svc('b', 'home'), svc('c', 'work', { directCount: 5 }), svc('d', 'work', { directCount: 7 })];
 
 describe('buildRail', () => {
-  it('opens the active workspace by default and aggregates unread', () => {
-    const m = buildRail({ workspaces: two, services: all, openWorkspaceId: null });
+  it('opens only the folder asked for and aggregates unread', () => {
+    const m = buildRail({ workspaces: two, services: all, openWorkspaceId: 'home' });
     expect(m.flat).toBe(false);
     expect(m.folders.map((f) => f.open)).toEqual([true, false]);
-    expect(m.folders[1].unreadDirect).toBe(12);
-    expect(m.folders[0].active).toBe(true);
+    expect(m.folders[1]!.unreadDirect).toBe(12);
+    expect(m.folders[0]!.active).toBe(true);
   });
   it('keeps the active marker on a collapsed active folder', () => {
     const m = buildRail({ workspaces: two, services: all, openWorkspaceId: 'work' });
     expect(m.folders.map((f) => [f.open, f.active])).toEqual([[false, true], [true, false]]);
   });
-  it('falls back to the active workspace for an unknown open id', () => {
-    const m = buildRail({ workspaces: two, services: all, openWorkspaceId: 'gone' });
-    expect(m.folders[0].open).toBe(true);
+  it('collapses every folder for null or an unknown id', () => {
+    for (const id of [null, 'gone']) {
+      const m = buildRail({ workspaces: two, services: all, openWorkspaceId: id });
+      expect(m.folders.map((f) => f.open)).toEqual([false, false]);
+    }
   });
   it('is flat for a single workspace', () => {
     expect(buildRail({ workspaces: [ws('x', { isActive: true })], services: [], openWorkspaceId: null }).flat).toBe(true);
   });
   it('pads previews to four slots and keeps empty workspaces', () => {
     const m = buildRail({ workspaces: [ws('e', { isActive: true }), ws('f')], services: [], openWorkspaceId: null });
-    expect(m.folders[0].previews).toEqual([null, null, null, null]);
-    expect(m.folders[0].services).toEqual([]);
+    expect(m.folders[0]!.previews).toEqual([null, null, null, null]);
+    expect(m.folders[0]!.services).toEqual([]);
   });
 });
 
@@ -91,18 +93,22 @@ describe('tooltips', () => {
     expect(serviceTooltip(svc('a', 'w'), 9)).toBe('a\nRunning');
   });
   it('describes folders', () => {
-    const m = buildRail({ workspaces: two, services: all, openWorkspaceId: null });
-    expect(folderTooltip(m.folders[0])).toBe('home\n2 services · 0 unread\nCtrl+Alt+1 · Click to collapse');
-    expect(folderTooltip(m.folders[1])).toBe('work\n2 services · 12 unread\nCtrl+Alt+2');
-    expect(folderAriaLabel(m.folders[0])).toBe('Collapse home workspace');
-    expect(folderAriaLabel(m.folders[1])).toBe('work workspace, 2 services, 12 unread. Expand');
+    const m = buildRail({ workspaces: two, services: all, openWorkspaceId: 'home' });
+    expect(folderTooltip(m.folders[0]!)).toBe('home\n2 services · 0 unread\nCtrl+Alt+1 · Click to collapse');
+    expect(folderTooltip(m.folders[1]!)).toBe('work\n2 services · 12 unread\nCtrl+Alt+2');
+    expect(folderAriaLabel(m.folders[0]!)).toBe('Collapse home workspace');
+    expect(folderAriaLabel(m.folders[1]!)).toBe('work workspace, 2 services, 12 unread. Expand');
   });
 });
 
 describe('focus', () => {
   it('orders headers, services and collapsed tiles', () => {
-    const m = buildRail({ workspaces: two, services: all, openWorkspaceId: null });
+    const m = buildRail({ workspaces: two, services: all, openWorkspaceId: 'home' });
     expect(focusOrder(m)).toEqual(['h:home', 's:a', 's:b', 't:work']);
+  });
+  it('offers the add button of an empty open folder', () => {
+    const m = buildRail({ workspaces: two, services: [], openWorkspaceId: 'home' });
+    expect(focusOrder(m)).toEqual(['h:home', 'a:home', 't:work']);
   });
   it('lists only services when flat', () => {
     const m = buildRail({ workspaces: [ws('x', { isActive: true })], services: [svc('a', 'x')], openWorkspaceId: null });

@@ -35,19 +35,19 @@ export interface RailInput {
   workspaces: WorkspaceSummary[];
   /** Every service in every workspace, in order. */
   services: ServiceSummary[];
+  /** The one open folder; null means every folder is collapsed. Ignored with a single workspace. */
   openWorkspaceId: string | null;
 }
 
 export function buildRail({ workspaces, services, openWorkspaceId }: RailInput): RailModel {
   const activeId = (workspaces.find((w) => w.isActive) ?? workspaces[0])?.id ?? null;
-  const openId = workspaces.some((w) => w.id === openWorkspaceId) ? openWorkspaceId : activeId;
   const folders = workspaces.map((workspace, i): RailFolder => {
     const own = services.filter((s) => s.workspaceId === workspace.id);
     const previews: (ServiceSummary | null)[] = [0, 1, 2, 3].map((n) => own[n] ?? null);
     return {
       workspace,
       shortcutIndex: i < 9 ? i + 1 : null,
-      open: workspace.id === openId,
+      open: workspace.id === openWorkspaceId,
       active: workspace.id === activeId,
       services: own,
       unreadDirect: own.reduce((sum, s) => sum + s.directCount, 0),
@@ -156,12 +156,16 @@ export function folderAriaLabel(folder: RailFolder): string {
 
 // ---- Keyboard focus -------------------------------------------------------------------
 
-/** Roving-focus keys in visual order: `h:<ws>` header, `t:<ws>` collapsed tile, `s:<id>` service. */
+/** Roving-focus keys in visual order: `h:<ws>` header, `t:<ws>` collapsed tile, `s:<id>` service, `a:<ws>` empty-folder add. */
 export function focusOrder(model: RailModel): string[] {
   const keys: string[] = [];
   for (const f of model.folders) {
     if (model.flat) keys.push(...f.services.map((s) => `s:${s.id}`));
-    else if (f.open) keys.push(`h:${f.workspace.id}`, ...f.services.map((s) => `s:${s.id}`));
+    else if (f.open) {
+      keys.push(`h:${f.workspace.id}`);
+      if (f.services.length === 0) keys.push(`a:${f.workspace.id}`);
+      else keys.push(...f.services.map((s) => `s:${s.id}`));
+    }
     else keys.push(`t:${f.workspace.id}`);
   }
   return keys;
@@ -173,13 +177,13 @@ export function nextFocus(order: string[], current: string | null, key: string):
   const at = current === null ? -1 : order.indexOf(current);
   switch (key) {
     case 'ArrowDown':
-      return order[Math.min(order.length - 1, at + 1)];
+      return order[Math.min(order.length - 1, at + 1)] ?? null;
     case 'ArrowUp':
-      return order[Math.max(0, at <= 0 ? 0 : at - 1)];
+      return order[Math.max(0, at <= 0 ? 0 : at - 1)] ?? null;
     case 'Home':
-      return order[0];
+      return order[0] ?? null;
     case 'End':
-      return order[order.length - 1];
+      return order[order.length - 1] ?? null;
     default:
       return null;
   }

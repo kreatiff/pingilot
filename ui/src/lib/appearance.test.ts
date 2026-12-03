@@ -32,7 +32,7 @@ describe('workspaceTints', () => {
       const bg = dark ? [0x11, 0x14, 0x1b] : [0xf4, 0xf5, 0xf8];
       for (const hex of hexes) {
         const base = parseHex(hex)!;
-        const fill = base.map((c, i) => bg[i] + (c - bg[i]) * 0.16) as [number, number, number];
+        const fill = base.map((c, i) => bg[i]! + (c - bg[i]!) * 0.16) as [number, number, number];
         const tint = parseHex(workspaceTints(hex, dark).tint)!;
         expect(contrastRatio(tint, fill), `${hex} dark=${dark}`).toBeGreaterThanOrEqual(3);
       }
