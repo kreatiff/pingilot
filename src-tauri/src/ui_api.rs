@@ -223,6 +223,10 @@ pub struct WorkspaceSummary {
     pub id: pingilot_core::WorkspaceId,
     pub name: String,
     pub icon: Option<String>,
+    /// Rasterised logo or picture (data URL); wins over `icon`.
+    pub image: Option<String>,
+    /// Chip background as `#rrggbb`.
+    pub color: Option<String>,
     pub service_count: usize,
     pub enabled_count: usize,
     pub unread_direct: u32,
@@ -240,6 +244,8 @@ fn summarize_workspace(
         id: ws.id,
         name: ws.name.clone(),
         icon: ws.icon.clone(),
+        image: ws.image.clone(),
+        color: ws.color.clone(),
         service_count: 0,
         enabled_count: 0,
         unread_direct: 0,
@@ -278,10 +284,17 @@ pub fn add_workspace(
     state: State<'_, AppState>,
     name: String,
     icon: Option<String>,
+    image: Option<String>,
+    color: Option<String>,
 ) -> Result<pingilot_core::WorkspaceId, String> {
+    // Validate the look first so a bad one cannot leave a half-made workspace.
+    let (image, color) =
+        pingilot_core::workspace::clean_look(image, color).map_err(|err| err.to_string())?;
     let id = state
         .write_config(|config| {
-            pingilot_core::workspace::add_workspace(config, &name, icon.as_deref())
+            let id = pingilot_core::workspace::add_workspace(config, &name, icon.as_deref())?;
+            pingilot_core::workspace::set_workspace_look(config, id, image, color)?;
+            Ok::<_, pingilot_core::workspace::WorkspaceError>(id)
         })
         .map_err(|err| err.to_string())?;
     let _ = app.emit("workspaces-changed", ());
@@ -295,10 +308,15 @@ pub fn update_workspace(
     id: pingilot_core::WorkspaceId,
     name: String,
     icon: Option<String>,
+    image: Option<String>,
+    color: Option<String>,
 ) -> Result<(), String> {
+    let (image, color) =
+        pingilot_core::workspace::clean_look(image, color).map_err(|err| err.to_string())?;
     state
         .write_config(|config| {
-            pingilot_core::workspace::update_workspace(config, id, &name, icon.as_deref())
+            pingilot_core::workspace::update_workspace(config, id, &name, icon.as_deref())?;
+            pingilot_core::workspace::set_workspace_look(config, id, image, color)
         })
         .map_err(|err| err.to_string())?;
     let _ = app.emit("workspaces-changed", ());
