@@ -101,6 +101,11 @@
     else action();
   }
 
+  /** For the parent: run `action` now, or after the user agrees to drop unsaved edits. */
+  export function guarded(action: () => void) {
+    guard(action);
+  }
+
   async function save() {
     if (!dirty || saving) return;
     error = null;

@@ -151,6 +151,7 @@
         <button
           type="button"
           class="picker-item"
+          style:background={background ?? undefined}
           role="option"
           aria-selected="false"
           title={icon.name}

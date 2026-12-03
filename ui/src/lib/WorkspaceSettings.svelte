@@ -108,6 +108,16 @@
     else action();
   }
 
+  /** For the parent: run `action` now, or after the user agrees to drop unsaved edits. */
+  export function guarded(action: () => void) {
+    guard(action);
+  }
+
+  /** For the parent: show another workspace (or 'new'), asking first about unsaved edits. */
+  export function show(id: string) {
+    if (id !== selectedId) guard(() => load(id));
+  }
+
   function discard() {
     load(selectedId);
   }

@@ -108,6 +108,11 @@
   let dnd = $state<DndStatus>({ enabled: false, schedule: null });
   let permissionPrompts = $state<PermissionPrompt[]>([]);
   let settingsService = $state<ServiceSettings | null>(null);
+  // The two editor screens keep unsaved edits; these let App ask before replacing them.
+  let serviceSettingsRef = $state<{ guarded: (action: () => void) => void } | undefined>();
+  let workspaceEditRef = $state<
+    { guarded: (action: () => void) => void; show: (id: string) => void } | undefined
+  >();
   let rememberPermission = $state(false);
   let modalError = $state<string | null>(null);
 
@@ -246,40 +251,75 @@
     switcherIndex = 0;
   }
 
-  async function toggleSwitcher(open: boolean) {
-    showSwitcher = open;
-    if (open) {
+  type Screen = 'addForm' | 'settings' | 'switcher' | 'workspaceEdit' | 'serviceSettings';
+
+  /** Close every screen except `keep`, so only one is ever open. */
+  function closeOverlays(keep: Screen | null = null) {
+    if (keep !== 'addForm') {
       showAddForm = false;
-      settingsService = null;
-      showSettings = false;
-      removeTarget = null;
-      showWorkspaceMenu = false;
-      workspaceEditId = null;
-      switcherQuery = '';
-      allServices = await listAllServices();
-      await updateSwitcher();
+      addError = null;
     }
-    await syncModalState();
+    if (keep !== 'settings') showSettings = false;
+    if (keep !== 'switcher') showSwitcher = false;
+    if (keep !== 'serviceSettings') settingsService = null;
+    if (keep !== 'workspaceEdit') workspaceEditId = null;
+    removeTarget = null;
+    showWorkspaceMenu = false;
+    modalError = null;
+  }
+
+  /** Run `action` now, or once the user agrees to drop unsaved edits in an editor screen. */
+  function afterEditors(action: () => void) {
+    if (settingsService && serviceSettingsRef) serviceSettingsRef.guarded(action);
+    else if (workspaceEditId && workspaceEditRef) workspaceEditRef.guarded(action);
+    else action();
+  }
+
+  async function toggleSwitcher(open: boolean) {
+    if (!open) {
+      showSwitcher = false;
+      await syncModalState();
+      return;
+    }
+    afterEditors(() => {
+      void (async () => {
+        closeOverlays('switcher');
+        showSwitcher = true;
+        switcherQuery = '';
+        allServices = await listAllServices();
+        await updateSwitcher();
+        await syncModalState();
+      })();
+    });
   }
 
   // ---- Workspaces ------------------------------------------------------------
   async function toggleWorkspaceMenu(open: boolean) {
-    showWorkspaceMenu = open;
-    if (open) workspaces = await listWorkspaces();
+    // With a single workspace there is nothing to switch to; Manage workspaces is in the footer.
+    showWorkspaceMenu = open && workspaces.length > 1;
+    if (showWorkspaceMenu) workspaces = await listWorkspaces();
   }
 
   async function openWorkspaceEditor(id: string | null) {
     showWorkspaceMenu = false;
-    workspaceEditId = id;
-    if (id) {
-      showAddForm = false;
-      settingsService = null;
-      showSettings = false;
-      removeTarget = null;
-      showSwitcher = false;
-      workspaces = await listWorkspaces();
+    if (id === null) {
+      workspaceEditId = null;
+      await syncModalState();
+      return;
     }
-    await syncModalState();
+    // Already open: switch its selection (it asks about unsaved edits) instead of remounting.
+    if (workspaceEditId !== null && workspaceEditRef) {
+      workspaceEditRef.show(id);
+      return;
+    }
+    afterEditors(() => {
+      void (async () => {
+        closeOverlays('workspaceEdit');
+        workspaceEditId = id;
+        workspaces = await listWorkspaces();
+        await syncModalState();
+      })();
+    });
   }
 
   async function onSwitchWorkspace(id: string) {
@@ -401,12 +441,7 @@
         await openQuitConfirm();
       } else if (kind === 'activated') {
         // Rust already switched service and showed it; drop any open dialog.
-        showWorkspaceMenu = false;
-        workspaceEditId = null;
-        showAddForm = false;
-        settingsService = null;
-        showSettings = false;
-        modalError = null;
+        closeOverlays();
         modalOpenSent = false;
         await refresh();
       }
@@ -416,10 +451,11 @@
       async (id) => {
         const target = services.find((s) => s.id === id) ?? null;
         if (!target) return;
-        showAddForm = false;
-        settingsService = null;
-        removeTarget = target;
-        await syncModalState();
+        afterEditors(() => {
+          closeOverlays();
+          removeTarget = target;
+          void syncModalState();
+        });
       },
     );
     unlistenDisk = await onConfigChangedOnDisk(async () => {
@@ -486,11 +522,17 @@
     if (showQuitConfirm) void cancelQuit();
     else if (importPreview) void closeImport();
     else if (removeTarget) void cancelRemove();
-    else if (workspaceEditId) void openWorkspaceEditor(null);
-    else if (showWorkspaceMenu) void toggleWorkspaceMenu(false);
+    else if (workspaceEditId) {
+      const close = () => void openWorkspaceEditor(null);
+      if (workspaceEditRef) workspaceEditRef.guarded(close);
+      else close();
+    } else if (settingsService) {
+      const close = () => void closeServiceSettings();
+      if (serviceSettingsRef) serviceSettingsRef.guarded(close);
+      else close();
+    } else if (showWorkspaceMenu) void toggleWorkspaceMenu(false);
     else if (showSwitcher) void toggleSwitcher(false);
     else if (showSettings) void toggleSettings(false);
-    else if (settingsService) void closeServiceSettings();
     else if (showAddForm) {
       if (selectedRecipe !== null) selectedRecipe = null;
       else void toggleAddForm(false);
@@ -498,24 +540,28 @@
   }
 
   async function toggleSettings(open: boolean) {
-    showSettings = open;
     settingsError = null;
     hotkeyError = null;
-    if (open) {
-      showAddForm = false;
-      showWorkspaceMenu = false;
-      workspaceEditId = null;
-      settingsService = null;
-      try {
-        settings = await getSettings();
-        hotkeyText = settings.global_hotkey ?? '';
-        hotkeyError = await getHotkeyStatus();
-        await loadConfigLocation();
-        opPathText = settings?.onepassword.op_path ?? '';
-        if (settingsTab === 'diagnostics') await selectSettingsTab('diagnostics');
-      } catch (err) {
-        settingsError = String(err);
-      }
+    if (!open) {
+      showSettings = false;
+      await syncModalState();
+      return;
+    }
+    afterEditors(() => void openSettingsScreen());
+  }
+
+  async function openSettingsScreen() {
+    closeOverlays('settings');
+    showSettings = true;
+    try {
+      settings = await getSettings();
+      hotkeyText = settings.global_hotkey ?? '';
+      hotkeyError = await getHotkeyStatus();
+      await loadConfigLocation();
+      opPathText = settings?.onepassword.op_path ?? '';
+      if (settingsTab === 'diagnostics') await selectSettingsTab('diagnostics');
+    } catch (err) {
+      settingsError = String(err);
     }
     await syncModalState();
   }
@@ -611,13 +657,11 @@
 
   // ---- Quit confirmation (Ctrl+Q with "Ask before quitting" on) -------------
   async function openQuitConfirm() {
-    showAddForm = false;
-    settingsService = null;
-    showSettings = false;
-    showSwitcher = false;
-    removeTarget = null;
-    showQuitConfirm = true;
-    await syncModalState();
+    afterEditors(() => {
+      closeOverlays();
+      showQuitConfirm = true;
+      void syncModalState();
+    });
   }
 
   async function cancelQuit() {
@@ -748,13 +792,18 @@
       suppressClick = false;
       return;
     }
-    if (!service.enabled) return; // enable it from the right-click menu
     showWorkspaceMenu = false;
+    if (!service.enabled) {
+      // A disabled service has nothing to show: offer its menu, which has Enable.
+      void showServiceMenu(service.id);
+      return;
+    }
     void onActivate(service.id);
   }
 
   function onServiceContextMenu(event: MouseEvent, id: string) {
     event.preventDefault();
+    showWorkspaceMenu = false;
     void showServiceMenu(id);
   }
 
@@ -788,19 +837,24 @@
   }
 
   async function toggleAddForm(open: boolean) {
-    showAddForm = open;
-    addError = null;
-    if (open) {
-      settingsService = null;
-      showWorkspaceMenu = false;
-      workspaceEditId = null;
-      newWorkspaceId = workspaces.find((w) => w.isActive)?.id ?? workspaces[0]?.id ?? '';
-      newWorkspaceName = '';
-      recipeSearch = '';
-      selectedRecipe = null;
-      if (recipes.length === 0) {
-        recipes = await listRecipes();
-      }
+    if (!open) {
+      showAddForm = false;
+      addError = null;
+      await syncModalState();
+      return;
+    }
+    afterEditors(() => void openAddForm());
+  }
+
+  async function openAddForm() {
+    closeOverlays('addForm');
+    showAddForm = true;
+    newWorkspaceId = workspaces.find((w) => w.isActive)?.id ?? workspaces[0]?.id ?? '';
+    newWorkspaceName = '';
+    recipeSearch = '';
+    selectedRecipe = null;
+    if (recipes.length === 0) {
+      recipes = await listRecipes();
     }
     await syncModalState();
   }
@@ -815,19 +869,15 @@
   }
 
   async function onActivate(id: string) {
-    if (showAddForm) {
-      showAddForm = false;
-      addError = null;
-    }
-    if (settingsService !== null) {
-      settingsService = null;
-      modalError = null;
-    }
-    showSettings = false;
-    modalOpenSent = permissionPrompts.length > 0 || unresponsiveService !== null;
-    await activateService(id);
-    await refresh();
-    await syncModalState();
+    afterEditors(() => {
+      void (async () => {
+        closeOverlays();
+        modalOpenSent = permissionPrompts.length > 0 || unresponsiveService !== null;
+        await activateService(id);
+        await refresh();
+        await syncModalState();
+      })();
+    });
   }
 
   async function syncBannerInset() {
@@ -921,11 +971,7 @@
     importMachine = false;
     importError = null;
     importFromDisk = fromDisk;
-    showSettings = false;
-    showAddForm = false;
-    settingsService = null;
-    showSwitcher = false;
-    removeTarget = null;
+    closeOverlays();
   }
 
   async function onImportConfig() {
@@ -1063,14 +1109,19 @@
   const settingsIconSvg = $derived(settingsSummary?.iconSvg ?? null);
 
   async function openServiceSettings(id: string) {
-    showAddForm = false;
-    modalError = null;
+    if (settingsService?.id === id) return;
+    let next: ServiceSettings;
     try {
-      settingsService = await getServiceSettings(id);
-      await syncModalState();
+      next = await getServiceSettings(id);
     } catch (err) {
       modalError = String(err);
+      return;
     }
+    afterEditors(() => {
+      closeOverlays('serviceSettings');
+      settingsService = next;
+      void syncModalState();
+    });
   }
 
   async function closeServiceSettings() {
@@ -1136,6 +1187,7 @@
 
 {#if workspaceEditId}
   <WorkspaceSettings
+    bind:this={workspaceEditRef}
     {workspaces}
     initialId={workspaceEditId}
     onclose={() => openWorkspaceEditor(null)}
@@ -1185,13 +1237,8 @@
           <span class="unread-dot" aria-hidden="true"></span>
         {/if}
       </button>
-      {#if showWorkspaceMenu}
-        <WorkspaceRail
-          {workspaces}
-          onswitch={onSwitchWorkspace}
-          onedit={() => openWorkspaceEditor(chipWorkspace.id)}
-          onadd={() => openWorkspaceEditor('new')}
-        />
+      {#if showWorkspaceMenu && workspaces.length > 1}
+        <WorkspaceRail {workspaces} onswitch={onSwitchWorkspace} />
       {/if}
     {/if}
     <div class="services" bind:this={servicesEl}>
@@ -1256,6 +1303,19 @@
           <path d="M6 9a6 6 0 0 1 12 0c0 6 2 7.5 2 7.5H4S6 15 6 9z" />
           <path d="M10 20a2 2 0 0 0 4 0" />
           {#if dnd.enabled}<path d="M4 4l16 16" />{/if}
+        </svg>
+      </button>
+      <button
+        class="rail-btn"
+        type="button"
+        data-testid="manage-workspaces-btn"
+        title="Manage workspaces"
+        aria-label="Manage workspaces"
+        onclick={() => openWorkspaceEditor(chipWorkspace?.id ?? 'new')}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 3l9 5-9 5-9-5 9-5z" />
+          <path d="M3 13l9 5 9-5" />
         </svg>
       </button>
       <button
@@ -1602,13 +1662,16 @@
       </div>
     </div>
   {:else if settingsService}
-    <ServiceSettingsScreen
-      initial={settingsService}
-      workspaceName={settingsWorkspaceName}
-      iconSvg={settingsIconSvg}
-      onclose={closeServiceSettings}
-      onchanged={refresh}
-    />
+    {#key settingsService.id}
+      <ServiceSettingsScreen
+        bind:this={serviceSettingsRef}
+        initial={settingsService}
+        workspaceName={settingsWorkspaceName}
+        iconSvg={settingsIconSvg}
+        onclose={closeServiceSettings}
+        onchanged={refresh}
+      />
+    {/key}
   {:else if showSwitcher}
     <div class="add-dialog switcher" role="dialog" aria-label="Switch service" data-testid="switcher">
       <!-- svelte-ignore a11y_autofocus -->

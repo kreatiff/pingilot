@@ -1,6 +1,5 @@
 <script lang="ts">
-  // The workspace list that opens under the chip inside the rail: one tile per
-  // workspace, with edit and add buttons at the bottom of the section.
+  // The workspace list that opens under the chip inside the rail: one tile per workspace.
   import type { WorkspaceSummary } from './api';
   import { inkFor } from './appearance';
   import { countLabel, workspaceColor, workspaceInitial } from './workspace';
@@ -8,19 +7,17 @@
   interface Props {
     workspaces: WorkspaceSummary[];
     onswitch: (id: string) => void | Promise<void>;
-    /** Edit the workspace that is on screen. */
-    onedit: () => void;
-    onadd: () => void;
   }
 
-  const MAX_WORKSPACES = 20;
+  let { workspaces, onswitch }: Props = $props();
 
-  let { workspaces, onswitch, onedit, onadd }: Props = $props();
+  // The active workspace is already shown by the chip above the list.
+  const others = $derived(workspaces.filter((ws) => !ws.isActive));
 </script>
 
 <div class="wr" role="group" aria-label="Workspaces" data-testid="workspace-menu">
   <ul class="wr-list">
-    {#each workspaces as ws (ws.id)}
+    {#each others as ws (ws.id)}
       <li>
         <button
           type="button"
@@ -55,32 +52,6 @@
       </li>
     {/each}
   </ul>
-  <div class="wr-actions">
-    <button
-      type="button"
-      class="wr-btn"
-      title="Edit workspace"
-      aria-label="Edit workspace"
-      data-testid="workspace-edit"
-      onclick={onedit}
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4zM13.5 6.5l4 4" />
-      </svg>
-    </button>
-    {#if workspaces.length < MAX_WORKSPACES}
-      <button
-        type="button"
-        class="wr-btn"
-        title="New workspace"
-        aria-label="New workspace"
-        data-testid="workspace-new"
-        onclick={onadd}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-      </button>
-    {/if}
-  </div>
 </div>
 
 <style>
@@ -184,39 +155,7 @@
     border-radius: 999px;
     background: var(--danger-solid);
   }
-  .wr-actions {
-    display: flex;
-    gap: 4px;
-    padding-top: 6px;
-    border-top: 1px solid var(--border);
-  }
-  .wr-btn {
-    width: 22px;
-    height: 22px;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: 0;
-    border-radius: 7px;
-    background: transparent;
-    color: var(--muted);
-    cursor: pointer;
-  }
-  .wr-btn svg {
-    width: 15px;
-    height: 15px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  .wr-btn:hover {
-    background: var(--border);
-    color: var(--text);
-  }
-  .wr-tile:focus-visible,
-  .wr-btn:focus-visible {
+  .wr-tile:focus-visible {
     outline: none;
     box-shadow: var(--ring);
   }
