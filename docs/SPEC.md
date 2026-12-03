@@ -686,7 +686,7 @@ The Svelte UI webview fills the whole window and sits under the service webviews
 | Dialog | Contents |
 | --- | --- |
 | Add service | Searchable recipe grid, then a form: name, team id with prefix and suffix, custom URL, workspace, notifications on or off |
-| Service settings | All `ServiceConfig` fields, plus stored permission decisions with Reset |
+| Service settings | Notifications, Sleep, Appearance and Permissions tabs with a Save / Discard footer (no autosave), plus stored permission decisions with Reset; see `docs/plans/service-settings-redesign.md` |
 | Settings: General | Start minimized, close to tray, autostart, theme, global hotkey, show in taskbar, always on top, service name in the window title, ask before quitting, download folder and what to do when a download finishes, config export and import |
 | Settings: Links | Default pop-up and link handling, link rules (pattern to service) |
 | Settings: Notifications | Do-not-disturb schedule, flash taskbar |
