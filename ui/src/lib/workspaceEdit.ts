@@ -41,7 +41,7 @@ export function shortcutHint(index: number): string | null {
   return index >= 0 && index < 9 ? `Ctrl+Alt+${index + 1}` : null;
 }
 
-export type AppearanceMode = 'initial' | 'icon' | 'logo';
+export type AppearanceMode = 'initial' | 'icon' | 'logo' | 'upload';
 
 /** The store does not record where an image came from, so any image opens the Icon tab. */
 export function initialMode(image: string | null): AppearanceMode {

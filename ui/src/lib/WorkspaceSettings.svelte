@@ -10,7 +10,7 @@
     type ServiceSummary,
     type WorkspaceSummary,
   } from './api';
-  import { SWATCHES, inkFor } from './appearance';
+  import { SWATCHES, fileToIconDataUrl, inkFor } from './appearance';
   import IconPicker from './IconPicker.svelte';
   import { countLabel, workspaceColor, workspaceInitial } from './workspace';
   import {
@@ -37,6 +37,7 @@
     ['initial', 'Initial'],
     ['icon', 'Icon'],
     ['logo', 'Logo'],
+    ['upload', 'Upload'],
   ];
 
   let { workspaces, initialId, onclose, onchanged }: Props = $props();
@@ -161,6 +162,19 @@
   function setMode(next: AppearanceMode) {
     mode = next;
     if (next === 'initial') image = null;
+  }
+
+  async function onPickFile(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    error = null;
+    try {
+      image = await fileToIconDataUrl(file);
+    } catch (err) {
+      error = `That file could not be used as an image (${String(err)})`;
+    }
   }
 
   function onKeydown(event: KeyboardEvent) {
@@ -400,9 +414,29 @@
           <div class="ws-mode-panel">
             {#if mode === 'initial'}
               <p class="ws-help">
-                The first letter of the name is shown on the colour you pick. Choose Icon or Logo to
-                use a picture instead.
+                The first letter of the name is shown on the colour you pick. Choose Icon, Logo or
+                Upload to use a picture instead.
               </p>
+            {:else if mode === 'upload'}
+              <div class="ws-upload">
+                <label class="ws-ghost ws-file">
+                  Choose image...
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    data-testid="workspace-image-file"
+                    onchange={onPickFile}
+                  />
+                </label>
+                {#if image}
+                  <button type="button" class="ws-ghost" onclick={() => (image = null)}>
+                    Remove image
+                  </button>
+                {/if}
+                <p class="ws-help">
+                  PNG, JPEG, WebP or GIF. It is cropped to a square and shrunk to 96 px.
+                </p>
+              </div>
             {:else}
               {#key mode}
                 <IconPicker
@@ -948,6 +982,29 @@
     height: 100%;
     opacity: 0;
     cursor: pointer;
+  }
+  .ws-upload {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .ws-upload .ws-help {
+    flex: 1 0 100%;
+  }
+  .ws-file {
+    position: relative;
+    display: inline-block;
+    overflow: hidden;
+  }
+  .ws-file input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .ws-file:focus-within {
+    box-shadow: var(--ring);
   }
   .ws-mode-panel {
     min-width: 0;

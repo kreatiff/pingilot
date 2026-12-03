@@ -23,6 +23,8 @@ delete) and a sticky Save / Discard footer with a dirty state. No autosave.
 - Logos have no categories: `@iconify-json/logos` and `simple-icons` expose no
   `categories` field (only `prefix, icons, aliases, lastModified, width, height`), so the
   Logo tab shows search only. The Icon tab uses Tabler's categories with counts.
+- Added after the first build: an Upload tab (file picker, cropped square, 96 px PNG via
+  `fileToIconDataUrl`, same as the service picture upload) next to Initial, Icon and Logo.
 - Where an image came from is not stored, so on open: no image selects Initial, otherwise Icon.
 - Reorder applies immediately through `reorder_workspace` and never touches the draft.
 - Drag uses pointer events on a grip; keyboard reorder is Alt+ArrowUp/Down on a focused row.
@@ -49,6 +51,7 @@ delete) and a sticky Save / Discard footer with a dirty state. No autosave.
 - [ ] Escape: discards when dirty, closes when clean; Enter in the name saves.
 - [ ] Drag a workspace by its grip; Alt+Up/Down moves the focused row; Ctrl+Alt+1..9 follows.
 - [ ] Icon tab: category filter and search; Logo tab: search only; tint row for mono icons.
+- [ ] Upload tab: choose a PNG/JPEG, preview updates, Remove image clears it, Save keeps it.
 - [ ] Move a service to another workspace from the Services card.
 - [ ] Delete with services shows the two-step confirm; the last workspace cannot be deleted.
 - [ ] Light and dark themes both look right.
