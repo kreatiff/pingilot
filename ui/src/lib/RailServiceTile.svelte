@@ -159,11 +159,6 @@
   .service:hover {
     background: var(--hover);
   }
-  .service.active {
-    box-shadow:
-      0 0 0 2px var(--rail-bg),
-      0 0 0 4px var(--accent);
-  }
   /* Active bar on the rail's left edge: the tile sits 10px in, so reach back 10px. */
   .service.active::before {
     content: '';
