@@ -82,7 +82,7 @@
     type UnlistenFn,
   } from './lib/api';
   import { formatBytes, formatDiagnostics, formatIdle } from './lib/diagnostics';
-  import IconPicker from './lib/IconPicker.svelte';
+  import ServiceSettingsScreen from './lib/ServiceSettings.svelte';
   import WorkspaceMenu from './lib/WorkspaceMenu.svelte';
   import {
     countLabel,
@@ -90,7 +90,8 @@
     workspaceColor,
     workspaceInitial,
   } from './lib/workspace';
-  import { EMPTY_APPEARANCE, SWATCHES, fileToIconDataUrl, inkFor } from './lib/appearance';
+  import { inkFor } from './lib/appearance';
+  import { formatPermissionKind } from './lib/serviceSettings';
 
   let info = $state<AppInfo | null>(null);
   let services = $state<ServiceSummary[]>([]);
@@ -196,13 +197,6 @@
     { id: 'recipes', label: 'Recipes' },
     { id: 'about', label: 'About' },
   ] as const;
-  const SERVICE_SETTINGS_TABS = [
-    { id: 'notifications', label: 'Notifications' },
-    { id: 'sleep', label: 'Sleep' },
-    { id: 'appearance', label: 'Appearance' },
-    { id: 'permissions', label: 'Permissions' },
-  ] as const;
-  let serviceSettingsTab = $state<(typeof SERVICE_SETTINGS_TABS)[number]['id']>('notifications');
   let showSettings = $state(false);
   let settings = $state<AppSettings | null>(null);
   let settingsTab = $state<(typeof SETTINGS_TABS)[number]['id']>('general');
@@ -486,32 +480,6 @@
     else if (showAddForm) {
       if (selectedRecipe !== null) selectedRecipe = null;
       else void toggleAddForm(false);
-    }
-  }
-
-  let showLogoPicker = $state(false);
-
-  async function saveAppearance(next?: Partial<typeof EMPTY_APPEARANCE>) {
-    if (!settingsService) return;
-    modalError = null;
-    try {
-      const wanted = { ...settingsService.appearance, ...next };
-      settingsService.appearance = await updateServiceAppearance(settingsService.id, wanted);
-      await refresh();
-    } catch (err) {
-      modalError = String(err);
-    }
-  }
-
-  async function onPickIconFile(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file) return;
-    try {
-      await saveAppearance({ image: await fileToIconDataUrl(file) });
-    } catch (err) {
-      modalError = `That file could not be used as an icon (${String(err)})`;
     }
   }
 
@@ -803,10 +771,6 @@
     }
   }
 
-  function formatPermissionKind(kind: string): string {
-    return kind.replace(/_/g, ' ');
-  }
-
   async function toggleAddForm(open: boolean) {
     showAddForm = open;
     addError = null;
@@ -1073,50 +1037,19 @@
     dnd = await setDnd(!dnd.enabled);
   }
 
-  type SleepMode = 'default' | 'custom' | 'keep_alive';
-  let sleepMode = $state<SleepMode>('default');
-  let sleepSuspend = $state(5);
-  let sleepHibernate = $state(60);
-
-  function loadSleepFields(policy: ResourcePolicy) {
-    if (typeof policy === 'object') {
-      sleepMode = 'custom';
-      sleepSuspend = policy.custom.suspend_min;
-      sleepHibernate = policy.custom.hibernate_min;
-    } else {
-      sleepMode = policy;
-      // Start the fields from the global timers so switching to Custom is a small edit.
-      sleepSuspend = settings?.suspend_after_min ?? 5;
-      sleepHibernate = settings?.hibernate_after_min ?? 60;
-    }
-  }
-
-  async function saveSleep() {
-    if (!settingsService) return;
-    modalError = null;
-    const wanted: ResourcePolicy =
-      sleepMode === 'custom'
-        ? {
-            custom: {
-              suspend_min: Math.round(Number(sleepSuspend)),
-              hibernate_min: Math.round(Number(sleepHibernate)),
-            },
-          }
-        : sleepMode;
-    try {
-      settingsService.resources = await updateServiceResources(settingsService.id, wanted);
-    } catch (err) {
-      modalError = String(err);
-    }
-  }
+  const settingsSummary = $derived(
+    settingsService ? allServices.find((svc) => svc.id === settingsService?.id) : undefined,
+  );
+  const settingsWorkspaceName = $derived(
+    workspaces.find((w) => w.id === settingsSummary?.workspaceId)?.name ?? '',
+  );
+  const settingsIconSvg = $derived(settingsSummary?.iconSvg ?? null);
 
   async function openServiceSettings(id: string) {
     showAddForm = false;
     modalError = null;
     try {
-      serviceSettingsTab = 'notifications';
       settingsService = await getServiceSettings(id);
-      loadSleepFields(settingsService.resources);
       await syncModalState();
     } catch (err) {
       modalError = String(err);
@@ -1127,38 +1060,6 @@
     settingsService = null;
     modalError = null;
     await syncModalState();
-  }
-
-  async function saveServiceNotifications() {
-    if (!settingsService) return;
-    modalError = null;
-    try {
-      await updateServiceNotifications(settingsService.id, settingsService.notifications);
-      await refresh();
-    } catch (err) {
-      modalError = String(err);
-    }
-  }
-
-  async function saveServiceBadge() {
-    if (!settingsService) return;
-    modalError = null;
-    try {
-      await updateServiceBadge(settingsService.id, settingsService.showBadge);
-      await refresh();
-    } catch (err) {
-      modalError = String(err);
-    }
-  }
-
-  async function onResetPermissions() {
-    if (!settingsService) return;
-    modalError = null;
-    try {
-      settingsService = await resetServicePermissions(settingsService.id);
-    } catch (err) {
-      modalError = String(err);
-    }
   }
 
   async function answerPermissionPrompt(allow: boolean) {
@@ -1677,272 +1578,13 @@
       </div>
     </div>
   {:else if settingsService}
-    <div class="settings-screen" role="region" aria-label="Service settings" data-testid="service-settings-dialog">
-      <button
-        type="button"
-        class="settings-close"
-        aria-label="Close service settings"
-        onclick={closeServiceSettings}
-      >✕</button>
-      <nav class="settings-nav" aria-label="Service settings sections">
-        <div class="settings-nav-header">
-          <span>{settingsService.name}</span>
-        </div>
-        <div role="tablist" aria-label="Service settings sections">
-          {#each SERVICE_SETTINGS_TABS as tab (tab.id)}
-            <button
-              type="button"
-              role="tab"
-              class="settings-nav-item"
-              class:selected={serviceSettingsTab === tab.id}
-              aria-selected={serviceSettingsTab === tab.id}
-              data-testid={`service-settings-tab-${tab.id}`}
-              onclick={() => (serviceSettingsTab = tab.id)}
-            >
-              {tab.label}
-            </button>
-          {/each}
-        </div>
-      </nav>
-      <div class="settings-pane" role="tabpanel">
-      {#if serviceSettingsTab === 'notifications'}
-      <div class="settings-section">
-        <h3>Notifications</h3>
-        <label class="checkbox-row">
-          <input
-            type="checkbox"
-            bind:checked={settingsService.notifications.enabled}
-            onchange={saveServiceNotifications}
-          />
-          <span>Enable notifications</span>
-        </label>
-        <label class="checkbox-row">
-          <input
-            type="checkbox"
-            bind:checked={settingsService.notifications.sound}
-            onchange={saveServiceNotifications}
-          />
-          <span>Play sound</span>
-        </label>
-        <label class="checkbox-row">
-          <input
-            type="checkbox"
-            bind:checked={settingsService.notifications.showContent}
-            onchange={saveServiceNotifications}
-          />
-          <span>Show message content in toast</span>
-        </label>
-        <label class="checkbox-row">
-          <input
-            type="checkbox"
-            data-testid="show-badge"
-            bind:checked={settingsService.showBadge}
-            onchange={saveServiceBadge}
-          />
-          <span>Show unread count and dot</span>
-        </label>
-      </div>
-      {/if}
-      {#if serviceSettingsTab === 'sleep'}
-      <div class="settings-section" data-testid="sleep-section">
-        <h3>Sleep</h3>
-        <label class="field">
-          <span>When this service is in the background</span>
-          <select bind:value={sleepMode} onchange={saveSleep} data-testid="sleep-mode">
-            <option value="default">
-              {settings?.sleep_enabled === false
-                ? 'Use the global setting (sleep is off)'
-                : `Use the global timers (${settings?.suspend_after_min ?? 5} / ${settings?.hibernate_after_min ?? 60} min)`}
-            </option>
-            <option value="custom">Use its own timers</option>
-            <option value="keep_alive">Never sleep</option>
-          </select>
-        </label>
-        {#if sleepMode === 'custom'}
-          <label class="field">
-            <span>Suspend after (minutes)</span>
-            <input
-              type="number"
-              min="1"
-              max="1440"
-              bind:value={sleepSuspend}
-              onchange={saveSleep}
-              data-testid="sleep-suspend"
-            />
-          </label>
-          <label class="field">
-            <span>Unload after (minutes)</span>
-            <input
-              type="number"
-              min="1"
-              max="10080"
-              bind:value={sleepHibernate}
-              onchange={saveSleep}
-              data-testid="sleep-hibernate"
-            />
-          </label>
-        {/if}
-        <small>
-          {#if sleepMode === 'keep_alive'}
-            Stays loaded and running, so it uses memory all the time.
-          {:else if settingsService.notifications.enabled}
-            Notifications are on, so the timers do not apply; only Battery saver puts it to
-            sleep. Turn notifications off to use them.
-          {:else}
-            Suspended services pause until you open them. Unloaded ones reload when you open them.
-          {/if}
-        </small>
-      </div>
-      {/if}
-      {#if serviceSettingsTab === 'appearance'}
-      <div class="settings-section" data-testid="appearance-section">
-        <h3>Appearance</h3>
-        <div class="appearance-row">
-          <div
-            class="icon-preview"
-            style:background={settingsService.appearance.background ?? undefined}
-            aria-hidden="true"
-          >
-            {#if settingsService.appearance.image}
-              <img src={settingsService.appearance.image} alt="" />
-            {:else if settingsService.appearance.text}
-              <span style:color={inkFor(settingsService.appearance.background)}>
-                {settingsService.appearance.text}
-              </span>
-            {:else}
-              <span style:color={inkFor(settingsService.appearance.background)}>
-                {initial(settingsService.name)}
-              </span>
-            {/if}
-          </div>
-          <div class="appearance-fields">
-            <label class="field">
-              <span>Icon text or emoji</span>
-              <input
-                type="text"
-                maxlength="8"
-                placeholder="Letters or an emoji"
-                data-testid="icon-text"
-                bind:value={settingsService.appearance.text}
-                onchange={() => saveAppearance()}
-              />
-            </label>
-            <div class="field">
-              <span>Picture</span>
-              <div class="inline">
-                <label class="file-button">
-                  Choose image...
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    data-testid="icon-file"
-                    onchange={onPickIconFile}
-                  />
-                </label>
-                <button
-                  type="button"
-                  data-testid="icon-logos"
-                  aria-expanded={showLogoPicker}
-                  onclick={() => (showLogoPicker = !showLogoPicker)}
-                >
-                  {showLogoPicker ? 'Hide icons' : 'Choose an icon...'}
-                </button>
-                {#if settingsService.appearance.image}
-                  <button type="button" onclick={() => saveAppearance({ image: null })}>
-                    Remove picture
-                  </button>
-                {/if}
-              </div>
-            </div>
-          </div>
-        </div>
-        {#if showLogoPicker}
-          <IconPicker
-            background={settingsService.appearance.background}
-            fallbackTint="#9ca3af"
-            onpick={async (picked) => {
-              await saveAppearance({ image: picked });
-              showLogoPicker = false;
-            }}
-          />
-        {/if}
-        <div class="field">
-          <span>Background</span>
-          <div class="swatches" role="group" aria-label="Background colour">
-            <button
-              type="button"
-              class="swatch none"
-              class:selected={!settingsService.appearance.background}
-              title="Default"
-              aria-label="Default background"
-              onclick={() => saveAppearance({ background: null })}
-            ></button>
-            {#each SWATCHES as swatch (swatch)}
-              <button
-                type="button"
-                class="swatch"
-                class:selected={settingsService.appearance.background === swatch}
-                style:background={swatch}
-                title={swatch}
-                aria-label={`Background ${swatch}`}
-                onclick={() => saveAppearance({ background: swatch })}
-              ></button>
-            {/each}
-            <label class="swatch custom" title="Custom colour">
-              <input
-                type="color"
-                aria-label="Custom background colour"
-                value={settingsService.appearance.background ?? '#3b82f6'}
-                onchange={(e) => saveAppearance({ background: e.currentTarget.value })}
-              />
-            </label>
-          </div>
-        </div>
-        <div class="actions">
-          <button
-            type="button"
-            disabled={!settingsService.appearance.text &&
-              !settingsService.appearance.image &&
-              !settingsService.appearance.background}
-            onclick={() => saveAppearance({ ...EMPTY_APPEARANCE })}
-          >
-            Reset appearance
-          </button>
-        </div>
-      </div>
-      {/if}
-      {#if serviceSettingsTab === 'permissions'}
-      <div class="settings-section">
-        <div class="dialog-header">
-          <h3>Permissions</h3>
-          <button
-            type="button"
-            data-testid="reset-permissions"
-            disabled={Object.keys(settingsService.permissions).length === 0}
-            onclick={onResetPermissions}
-          >
-            Reset permissions
-          </button>
-        </div>
-        {#if Object.keys(settingsService.permissions).length === 0}
-          <p class="meta">No saved permissions for this service.</p>
-        {:else}
-          <ul class="perm-list">
-            {#each Object.entries(settingsService.permissions) as [kind, decision] (kind)}
-              <li>
-                <span>{formatPermissionKind(kind)}</span>
-                <span class="perm-decision">{decision}</span>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </div>
-      {/if}
-      {#if modalError}
-        <p class="error">{modalError}</p>
-      {/if}
-      </div>
-    </div>
+    <ServiceSettingsScreen
+      initial={settingsService}
+      workspaceName={settingsWorkspaceName}
+      iconSvg={settingsIconSvg}
+      onclose={closeServiceSettings}
+      onchanged={refresh}
+    />
   {:else if showSwitcher}
     <div class="add-dialog switcher" role="dialog" aria-label="Switch service" data-testid="switcher">
       <!-- svelte-ignore a11y_autofocus -->
@@ -3321,12 +2963,6 @@
     font-size: 24px;
     font-weight: 600;
   }
-  .icon-preview img {
-    width: 40px;
-    height: 40px;
-    border-radius: 9px;
-    object-fit: cover;
-  }
   .field {
     display: flex;
     flex-direction: column;
@@ -3368,13 +3004,6 @@
   }
   .file-button:focus-within {
     box-shadow: var(--ring);
-  }
-  .file-button input {
-    position: absolute;
-    inset: 0;
-    opacity: 0;
-    cursor: pointer;
-    width: 100%;
   }
   .swatches {
     display: flex;
@@ -3750,21 +3379,6 @@
   .about p {
     margin: 0 0 8px;
   }
-  .settings-pane button.swatch {
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    border-radius: 999px;
-    border: 1px solid var(--border-strong);
-  }
-  .settings-pane button.swatch.none {
-    background:
-      linear-gradient(135deg, transparent 45%, var(--muted) 45%, var(--muted) 55%, transparent 55%),
-      var(--bg);
-  }
-  .settings-pane button.swatch.selected {
-    box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent-strong);
-  }
   .swatch.custom {
     position: relative;
     display: block;
@@ -3779,14 +3393,6 @@
   }
   .swatch.custom:focus-within {
     box-shadow: var(--ring);
-  }
-  .swatch.custom input {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    opacity: 0;
-    cursor: pointer;
   }
   .add-dialog button.danger {
     background: var(--danger-solid);
