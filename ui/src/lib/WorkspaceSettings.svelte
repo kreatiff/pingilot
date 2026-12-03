@@ -379,14 +379,14 @@
           </div>
 
           <div class="ws-colors" role="group" aria-label="Background colour" data-testid="workspace-colors">
-            <span class="ws-label">Colour</span>
+            <span class="ws-label">Background colour</span>
             <div class="ws-swatches">
               <button
                 type="button"
                 class="ws-swatch none"
                 class:selected={color === null}
                 title="Automatic"
-                aria-label="Automatic colour"
+                aria-label="Automatic background colour"
                 onclick={() => (color = null)}
               ></button>
               {#each SWATCHES as swatch (swatch)}
@@ -396,14 +396,14 @@
                   class:selected={color === swatch}
                   style:background={swatch}
                   title={swatch}
-                  aria-label={`Colour ${swatch}`}
+                  aria-label={`Background colour ${swatch}`}
                   onclick={() => (color = swatch)}
                 ></button>
               {/each}
-              <label class="ws-swatch custom" title="Custom colour">
+              <label class="ws-swatch custom" title="Custom background colour">
                 <input
                   type="color"
-                  aria-label="Custom colour"
+                  aria-label="Custom background colour"
                   value={color ?? '#3b82f6'}
                   oninput={(e) => (color = e.currentTarget.value)}
                 />

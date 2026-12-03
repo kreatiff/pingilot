@@ -107,14 +107,14 @@
   </select>
   {/if}
   {#if hasMono}
-    <div class="picker-tints" role="group" aria-label="Colour for single-colour icons">
-      <span class="picker-label">Single-colour icons</span>
+    <div class="picker-tints" role="group" aria-label="Icon colour">
+      <span class="picker-label">Icon colour</span>
       <button
         type="button"
         class="tint auto"
         class:selected={tint === null}
         title="Automatic"
-        aria-label="Automatic colour"
+        aria-label="Automatic icon colour"
         onclick={() => (tint = null)}
       >
         A
@@ -126,7 +126,7 @@
           class:selected={tint === swatch}
           style:background={swatch}
           title={swatch}
-          aria-label={`Tint ${swatch}`}
+          aria-label={`Icon colour ${swatch}`}
           onclick={() => (tint = swatch)}
         ></button>
       {/each}
