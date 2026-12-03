@@ -83,7 +83,8 @@
   } from './lib/api';
   import { formatBytes, formatDiagnostics, formatIdle } from './lib/diagnostics';
   import ServiceSettingsScreen from './lib/ServiceSettings.svelte';
-  import WorkspaceMenu from './lib/WorkspaceMenu.svelte';
+  import WorkspaceRail from './lib/WorkspaceRail.svelte';
+  import WorkspaceSettings from './lib/WorkspaceSettings.svelte';
   import {
     countLabel,
     otherUnread,
@@ -97,7 +98,10 @@
   let services = $state<ServiceSummary[]>([]);
   let workspaces = $state<WorkspaceSummary[]>([]);
   let allServices = $state<ServiceSummary[]>([]);
+  // The workspace list open under the chip in the rail.
   let showWorkspaceMenu = $state(false);
+  // The workspace settings screen: a workspace id, 'new', or null when closed.
+  let workspaceEditId = $state<string | null>(null);
   let newWorkspaceId = $state('');
   let newWorkspaceName = $state('');
   let recipes = $state<RecipeSummary[]>([]);
@@ -250,6 +254,7 @@
       showSettings = false;
       removeTarget = null;
       showWorkspaceMenu = false;
+      workspaceEditId = null;
       switcherQuery = '';
       allServices = await listAllServices();
       await updateSwitcher();
@@ -260,7 +265,13 @@
   // ---- Workspaces ------------------------------------------------------------
   async function toggleWorkspaceMenu(open: boolean) {
     showWorkspaceMenu = open;
-    if (open) {
+    if (open) workspaces = await listWorkspaces();
+  }
+
+  async function openWorkspaceEditor(id: string | null) {
+    showWorkspaceMenu = false;
+    workspaceEditId = id;
+    if (id) {
       showAddForm = false;
       settingsService = null;
       showSettings = false;
@@ -280,6 +291,7 @@
       modalError = String(err);
     }
     showWorkspaceMenu = false;
+    workspaceEditId = null;
     await refresh();
   }
 
@@ -336,7 +348,7 @@
       importPreview !== null ||
       pickerBar !== null ||
       showSwitcher ||
-      showWorkspaceMenu ||
+      workspaceEditId !== null ||
       showSettings;
     if (want !== modalOpenSent) {
       modalOpenSent = want;
@@ -390,6 +402,7 @@
       } else if (kind === 'activated') {
         // Rust already switched service and showed it; drop any open dialog.
         showWorkspaceMenu = false;
+        workspaceEditId = null;
         showAddForm = false;
         settingsService = null;
         showSettings = false;
@@ -473,6 +486,7 @@
     if (showQuitConfirm) void cancelQuit();
     else if (importPreview) void closeImport();
     else if (removeTarget) void cancelRemove();
+    else if (workspaceEditId) void openWorkspaceEditor(null);
     else if (showWorkspaceMenu) void toggleWorkspaceMenu(false);
     else if (showSwitcher) void toggleSwitcher(false);
     else if (showSettings) void toggleSettings(false);
@@ -490,6 +504,7 @@
     if (open) {
       showAddForm = false;
       showWorkspaceMenu = false;
+      workspaceEditId = null;
       settingsService = null;
       try {
         settings = await getSettings();
@@ -734,6 +749,7 @@
       return;
     }
     if (!service.enabled) return; // enable it from the right-click menu
+    showWorkspaceMenu = false;
     void onActivate(service.id);
   }
 
@@ -777,6 +793,7 @@
     if (open) {
       settingsService = null;
       showWorkspaceMenu = false;
+      workspaceEditId = null;
       newWorkspaceId = workspaces.find((w) => w.isActive)?.id ?? workspaces[0]?.id ?? '';
       newWorkspaceName = '';
       recipeSearch = '';
@@ -1117,11 +1134,11 @@
 -->
 <svelte:window onkeydown={onWindowKeydown} />
 
-{#if showWorkspaceMenu}
-  <WorkspaceMenu
+{#if workspaceEditId}
+  <WorkspaceSettings
     {workspaces}
-    onclose={() => toggleWorkspaceMenu(false)}
-    onswitch={onSwitchWorkspace}
+    initialId={workspaceEditId}
+    onclose={() => openWorkspaceEditor(null)}
     onchanged={refresh}
   />
 {/if}
@@ -1136,7 +1153,6 @@
         data-testid="workspace-chip"
         title={`Workspace: ${chipWorkspace.name}`}
         aria-label={`Workspace: ${chipWorkspace.name}. Change workspace`}
-        aria-haspopup="dialog"
         aria-expanded={showWorkspaceMenu}
         onclick={() => toggleWorkspaceMenu(!showWorkspaceMenu)}
       >
@@ -1169,6 +1185,14 @@
           <span class="unread-dot" aria-hidden="true"></span>
         {/if}
       </button>
+      {#if showWorkspaceMenu}
+        <WorkspaceRail
+          {workspaces}
+          onswitch={onSwitchWorkspace}
+          onedit={() => openWorkspaceEditor(chipWorkspace.id)}
+          onadd={() => openWorkspaceEditor('new')}
+        />
+      {/if}
     {/if}
     <div class="services" bind:this={servicesEl}>
       {#each services as service, i (service.id)}
@@ -2382,6 +2406,9 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
+  }
+  .ws-chip[aria-expanded='true'] .ws-chevron {
+    transform: rotate(180deg);
   }
   .ws-chevron {
     width: 12px;

@@ -28,6 +28,7 @@ delete) and a sticky Save / Discard footer with a dirty state. No autosave.
 - Where an image came from is not stored, so on open: no image selects Initial, otherwise Icon.
 - Reorder applies immediately through `reorder_workspace` and never touches the draft.
 - Drag uses pointer events on a grip; keyboard reorder is Alt+ArrowUp/Down on a focused row.
+- The dropdown that used to open this screen was replaced by a rail section (`WorkspaceRail.svelte`); `WorkspaceMenu.svelte` is gone and App opens the screen directly.
 - Services in a workspace come from `list_all_services`, filtered by `workspaceId`.
 
 ## Files

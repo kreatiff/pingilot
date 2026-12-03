@@ -6,6 +6,7 @@
 
 - Backend: `WorkspaceId` alias in `pingilot-core`; `AppState::active_workspace` follows `set_active`, so toast clicks need no special case (the separate `click_toast` fix is unnecessary); `list_all_services` added for the quick switcher; `switch_workspace` lives in `manager/shortcuts.rs` and also backs `Ctrl+Alt+1-9`, which now works for empty workspaces. No `workspace-updated` / `workspace-removed` events: one `workspaces-changed` event makes the sidebar refetch.
 - Chip badge counts unread in the *other* workspaces (the active one is already visible on the service icons), instead of the active workspace's.
+- The workspace list opens inside the rail, under the chip (a tile per workspace, with edit and add buttons at the bottom of that section), instead of a floating dropdown. Edit opens the workspace settings screen on the on-screen workspace; add opens it on a new one. Because it sits in the rail, it no longer hides the service webview.
 - Workspaces are reordered by dragging a grip in the workspace settings list, or Alt+Up/Down on a focused row (see `docs/plans/workspace-settings-redesign.md`). Dragging a service onto the chip is not built; use "Move to workspace" in the service's context menu, or the Services card on the workspace settings screen.
 - The rail has no expanded (220 px) mode today, so only the collapsed chip exists.
 - Workspace marks are a picked icon or logo plus a colour (`docs/plans/icons.md`); the emoji picker is gone and `Workspace.icon` is dormant.
