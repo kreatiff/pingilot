@@ -2359,26 +2359,23 @@
     position: relative;
     flex: none;
     width: 46px;
-    height: 34px;
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 1px;
+    gap: 2px;
     padding: 0;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--bg);
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
     color: var(--muted);
     cursor: pointer;
     transition:
-      background-color var(--t) ease,
-      border-color var(--t) ease,
+      color var(--t) ease,
       opacity var(--t) ease;
   }
   .ws-chip:hover,
   .ws-chip[aria-expanded='true'] {
-    background: var(--hover);
-    border-color: var(--border-strong);
+    color: var(--text);
   }
   /* With one workspace the chip only advertises that workspaces exist. */
   .ws-chip.muted {
@@ -2388,19 +2385,19 @@
     opacity: 1;
   }
   .ws-chip-mark {
-    width: 22px;
-    height: 22px;
+    width: 100%;
+    height: 38px;
     display: grid;
     place-items: center;
-    border-radius: 7px;
+    box-sizing: border-box;
+    border-radius: 12px;
     color: #fff;
-    font-size: 12px;
+    font-size: 17px;
     font-weight: 650;
     pointer-events: none;
   }
   .ws-chip-mark.image {
-    padding: 3px;
-    box-sizing: border-box;
+    padding: 5px;
   }
   .ws-chip-mark.image img {
     width: 100%;

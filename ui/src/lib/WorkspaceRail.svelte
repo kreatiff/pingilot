@@ -122,7 +122,8 @@
     height: 38px;
     display: grid;
     place-items: center;
-    padding: 0;
+    padding: 2px;
+    box-sizing: border-box;
     border: 2px solid transparent;
     border-radius: 12px;
     background: transparent;
@@ -135,14 +136,14 @@
     border-color: var(--accent);
   }
   .wr-mark {
-    width: 28px;
-    height: 28px;
+    width: 100%;
+    height: 100%;
     display: grid;
     place-items: center;
     box-sizing: border-box;
     border-radius: 9px;
     color: #fff;
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 650;
     pointer-events: none;
   }
