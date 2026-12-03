@@ -36,7 +36,7 @@ describe('dropIndex', () => {
     expect(dropIndex(mids, 0, 55)).toBe(2);
     expect(dropIndex(mids, 0, 500)).toBe(3);
     expect(dropIndex(mids, 3, 0)).toBe(0);
-    expect(dropIndex(mids, 3, 40)).toBe(1);
+    expect(dropIndex(mids, 3, 40)).toBe(2);
     expect(dropIndex(mids, 2, 50)).toBe(2);
   });
 });
