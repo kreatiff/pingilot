@@ -3,6 +3,12 @@
   import {
     appInfo,
     listServices,
+    listAllServices,
+    listWorkspaces,
+    switchWorkspace,
+    addWorkspace,
+    onWorkspacesChanged,
+    type WorkspaceSummary,
     listRecipes,
     addService,
     activateService,
@@ -76,10 +82,22 @@
     type UnlistenFn,
   } from './lib/api';
   import { formatBytes, formatDiagnostics, formatIdle } from './lib/diagnostics';
+  import WorkspaceMenu from './lib/WorkspaceMenu.svelte';
+  import {
+    countLabel,
+    otherUnread,
+    workspaceColor,
+    workspaceInitial,
+  } from './lib/workspace';
   import { EMPTY_APPEARANCE, SWATCHES, fileToIconDataUrl, inkFor } from './lib/appearance';
 
   let info = $state<AppInfo | null>(null);
   let services = $state<ServiceSummary[]>([]);
+  let workspaces = $state<WorkspaceSummary[]>([]);
+  let allServices = $state<ServiceSummary[]>([]);
+  let showWorkspaceMenu = $state(false);
+  let newWorkspaceId = $state('');
+  let newWorkspaceName = $state('');
   let recipes = $state<RecipeSummary[]>([]);
   let dnd = $state<DndStatus>({ enabled: false, schedule: null });
   let permissionPrompts = $state<PermissionPrompt[]>([]);
@@ -103,6 +121,8 @@
   // Height of the browser-exited banner. The service area is shifted down by
   // the same amount (set_top_inset) so the service HWND does not cover it.
   const BANNER_HEIGHT = 40;
+  /** The Add Service workspace choice that creates a workspace first. */
+  const NEW_WORKSPACE = '__new__';
   const FILL_BAR_HEIGHT = 40;
 
 
@@ -115,6 +135,7 @@
   let unlistenShortcut: UnlistenFn | null = null;
   let unlistenMenu: UnlistenFn | null = null;
   let unlistenUpdate: UnlistenFn | null = null;
+  let unlistenWorkspaces: UnlistenFn | null = null;
 
   // ---- Updates (GitHub Releases) ------------------------------------------
   let update = $state<UpdateInfo | null>(null);
@@ -174,6 +195,13 @@
     { id: 'recipes', label: 'Recipes' },
     { id: 'about', label: 'About' },
   ] as const;
+  const SERVICE_SETTINGS_TABS = [
+    { id: 'notifications', label: 'Notifications' },
+    { id: 'sleep', label: 'Sleep' },
+    { id: 'appearance', label: 'Appearance' },
+    { id: 'permissions', label: 'Permissions' },
+  ] as const;
+  let serviceSettingsTab = $state<(typeof SERVICE_SETTINGS_TABS)[number]['id']>('notifications');
   let showSettings = $state(false);
   let settings = $state<AppSettings | null>(null);
   let settingsTab = $state<(typeof SETTINGS_TABS)[number]['id']>('general');
@@ -200,12 +228,15 @@
   let switcherIndex = $state(0);
   const switcherRows = $derived(
     switcherIds
-      .map((id) => services.find((s) => s.id === id))
+      .map((id) => allServices.find((s) => s.id === id))
       .filter((s): s is ServiceSummary => s !== undefined),
   );
+  const workspaceNames = $derived(new Map(workspaces.map((w) => [w.id, w.name])));
+  const chipWorkspace = $derived(workspaces.find((w) => w.isActive) ?? workspaces[0] ?? null);
+  const elsewhere = $derived(otherUnread(workspaces));
 
   async function updateSwitcher() {
-    const candidates = services
+    const candidates = allServices
       .filter((s) => s.enabled)
       .map((s) => ({ id: s.id, name: s.name, unread: s.directCount + s.indirectCount }));
     try {
@@ -223,10 +254,38 @@
       settingsService = null;
       showSettings = false;
       removeTarget = null;
+      showWorkspaceMenu = false;
       switcherQuery = '';
+      allServices = await listAllServices();
       await updateSwitcher();
     }
     await syncModalState();
+  }
+
+  // ---- Workspaces ------------------------------------------------------------
+  async function toggleWorkspaceMenu(open: boolean) {
+    showWorkspaceMenu = open;
+    if (open) {
+      showAddForm = false;
+      settingsService = null;
+      showSettings = false;
+      removeTarget = null;
+      showSwitcher = false;
+      workspaces = await listWorkspaces();
+    }
+    await syncModalState();
+  }
+
+  async function onSwitchWorkspace(id: string) {
+    try {
+      // Switch first: Rust re-shows the service area itself, so closing the menu
+      // afterwards does not flash the previous service.
+      await switchWorkspace(id);
+    } catch (err) {
+      modalError = String(err);
+    }
+    showWorkspaceMenu = false;
+    await refresh();
   }
 
   async function pickSwitcher(id: string) {
@@ -282,6 +341,7 @@
       importPreview !== null ||
       pickerBar !== null ||
       showSwitcher ||
+      showWorkspaceMenu ||
       showSettings;
     if (want !== modalOpenSent) {
       modalOpenSent = want;
@@ -290,7 +350,7 @@
   }
 
   async function refresh() {
-    services = await listServices();
+    [services, workspaces] = await Promise.all([listServices(), listWorkspaces()]);
     if (showSettings && settingsTab === 'diagnostics') diagnostics = await getDiagnostics();
     await syncModalState();
   }
@@ -324,6 +384,7 @@
     uiReady();
 
     unlisten = await onServiceEvents(refresh);
+    unlistenWorkspaces = await onWorkspacesChanged(refresh);
     unlistenShortcut = await onShortcut(async (kind) => {
       if (kind === 'quick-switcher') {
         await toggleSwitcher(!showSwitcher);
@@ -333,6 +394,7 @@
         await openQuitConfirm();
       } else if (kind === 'activated') {
         // Rust already switched service and showed it; drop any open dialog.
+        showWorkspaceMenu = false;
         showAddForm = false;
         settingsService = null;
         showSettings = false;
@@ -406,6 +468,7 @@
     unlistenImported?.();
     unlistenBar?.();
     unlistenUpdate?.();
+    unlistenWorkspaces?.();
   });
 
   // Escape closes the dialogs that are safe to dismiss. A permission request
@@ -415,6 +478,7 @@
     if (showQuitConfirm) void cancelQuit();
     else if (importPreview) void closeImport();
     else if (removeTarget) void cancelRemove();
+    else if (showWorkspaceMenu) void toggleWorkspaceMenu(false);
     else if (showSwitcher) void toggleSwitcher(false);
     else if (showSettings) void toggleSettings(false);
     else if (settingsService) void closeServiceSettings();
@@ -454,6 +518,7 @@
     hotkeyError = null;
     if (open) {
       showAddForm = false;
+      showWorkspaceMenu = false;
       settingsService = null;
       try {
         settings = await getSettings();
@@ -744,6 +809,9 @@
     addError = null;
     if (open) {
       settingsService = null;
+      showWorkspaceMenu = false;
+      newWorkspaceId = workspaces.find((w) => w.isActive)?.id ?? workspaces[0]?.id ?? '';
+      newWorkspaceName = '';
       recipeSearch = '';
       selectedRecipe = null;
       if (recipes.length === 0) {
@@ -1043,6 +1111,7 @@
     showAddForm = false;
     modalError = null;
     try {
+      serviceSettingsTab = 'notifications';
       settingsService = await getServiceSettings(id);
       loadSleepFields(settingsService.resources);
       await syncModalState();
@@ -1108,7 +1177,12 @@
     if (!selectedRecipe) return;
     addError = null;
     try {
+      let workspaceId = newWorkspaceId || null;
+      if (newWorkspaceId === NEW_WORKSPACE) {
+        workspaceId = await addWorkspace(newWorkspaceName, null);
+      }
       const id = await addService({
+        workspaceId,
         recipeId: selectedRecipe === 'custom' ? 'custom' : selectedRecipe.id,
         name: newName,
         teamId: selectedRecipe !== 'custom' && selectedRecipe.hasTeamId ? newTeamId : null,
@@ -1139,8 +1213,52 @@
 -->
 <svelte:window onkeydown={onWindowKeydown} />
 
+{#if showWorkspaceMenu}
+  <WorkspaceMenu
+    {workspaces}
+    onclose={() => toggleWorkspaceMenu(false)}
+    onswitch={onSwitchWorkspace}
+    onchanged={refresh}
+  />
+{/if}
+
 <div class="shell">
   <nav class="rail" aria-label="Services">
+    {#if chipWorkspace}
+      <button
+        type="button"
+        class="ws-chip"
+        class:muted={workspaces.length < 2}
+        data-testid="workspace-chip"
+        title={`Workspace: ${chipWorkspace.name}`}
+        aria-label={`Workspace: ${chipWorkspace.name}. Change workspace`}
+        aria-haspopup="dialog"
+        aria-expanded={showWorkspaceMenu}
+        onclick={() => toggleWorkspaceMenu(!showWorkspaceMenu)}
+      >
+        {#if chipWorkspace.icon}
+          <span class="ws-chip-mark emoji" aria-hidden="true">{chipWorkspace.icon}</span>
+        {:else}
+          <span
+            class="ws-chip-mark"
+            style:background={workspaceColor(chipWorkspace.id)}
+            aria-hidden="true"
+          >
+            {workspaceInitial(chipWorkspace.name)}
+          </span>
+        {/if}
+        <svg class="ws-chevron" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M7 10l5 5 5-5" />
+        </svg>
+        {#if workspaces.length > 1 && elsewhere.direct > 0}
+          <span class="unread-badge" data-testid="workspace-chip-unread">
+            {countLabel(elsewhere.direct)}
+          </span>
+        {:else if workspaces.length > 1 && elsewhere.indirect > 0}
+          <span class="unread-dot" aria-hidden="true"></span>
+        {/if}
+      </button>
+    {/if}
     <div class="services" bind:this={servicesEl}>
       {#each services as service, i (service.id)}
         <button
@@ -1343,11 +1461,28 @@
   {/if}
 
   {#if importPreview}
-    <div class="add-dialog import-dialog" role="dialog" aria-label="Import" data-testid="import-dialog">
-      <div class="dialog-header">
-        <h2>{importFromDisk ? 'Config changed outside Pingilot' : 'Import config'}</h2>
-        <button type="button" class="ghost" onclick={closeImport}>Cancel</button>
-      </div>
+    <div class="settings-screen" role="region" aria-label="Import" data-testid="import-dialog">
+      <nav class="settings-nav" aria-label="Import">
+        <div class="settings-nav-header">
+          <span>{importFromDisk ? 'Config changed' : 'Import config'}</span>
+        </div>
+        <div class="settings-nav-actions">
+          <button
+            type="button"
+            class="primary"
+            data-testid="import-confirm"
+            disabled={importNothingSelected}
+            onclick={confirmImport}
+          >
+            Import
+          </button>
+          <button type="button" onclick={closeImport}>Cancel</button>
+        </div>
+      </nav>
+      <div class="settings-pane">
+      <h2 class="pane-title">
+        {importFromDisk ? 'Config changed outside Pingilot' : 'Import config'}
+      </h2>
       <p class="meta">
         Choose what to bring in. Services are added or updated, never deleted. Sign-ins are not in
         the file, so new services start signed out. Permissions you granted and shared sign-in
@@ -1444,17 +1579,6 @@
       {#if importError}
         <p class="error">{importError}</p>
       {/if}
-      <div class="actions">
-        <button type="button" onclick={closeImport}>Cancel</button>
-        <button
-          type="button"
-          class="primary"
-          data-testid="import-confirm"
-          disabled={importNothingSelected}
-          onclick={confirmImport}
-        >
-          Import
-        </button>
       </div>
     </div>
   {:else if pickerBar}
@@ -1543,11 +1667,35 @@
       </div>
     </div>
   {:else if settingsService}
-    <div class="add-dialog" role="dialog" aria-label="Service settings" data-testid="service-settings-dialog">
-      <div class="dialog-header">
-        <h2>{settingsService.name} settings</h2>
-        <button type="button" class="ghost" onclick={closeServiceSettings}>Close</button>
-      </div>
+    <div class="settings-screen" role="region" aria-label="Service settings" data-testid="service-settings-dialog">
+      <button
+        type="button"
+        class="settings-close"
+        aria-label="Close service settings"
+        onclick={closeServiceSettings}
+      >✕</button>
+      <nav class="settings-nav" aria-label="Service settings sections">
+        <div class="settings-nav-header">
+          <span>{settingsService.name}</span>
+        </div>
+        <div role="tablist" aria-label="Service settings sections">
+          {#each SERVICE_SETTINGS_TABS as tab (tab.id)}
+            <button
+              type="button"
+              role="tab"
+              class="settings-nav-item"
+              class:selected={serviceSettingsTab === tab.id}
+              aria-selected={serviceSettingsTab === tab.id}
+              data-testid={`service-settings-tab-${tab.id}`}
+              onclick={() => (serviceSettingsTab = tab.id)}
+            >
+              {tab.label}
+            </button>
+          {/each}
+        </div>
+      </nav>
+      <div class="settings-pane" role="tabpanel">
+      {#if serviceSettingsTab === 'notifications'}
       <div class="settings-section">
         <h3>Notifications</h3>
         <label class="checkbox-row">
@@ -1584,6 +1732,8 @@
           <span>Show unread count and dot</span>
         </label>
       </div>
+      {/if}
+      {#if serviceSettingsTab === 'sleep'}
       <div class="settings-section" data-testid="sleep-section">
         <h3>Sleep</h3>
         <label class="field">
@@ -1633,6 +1783,8 @@
           {/if}
         </small>
       </div>
+      {/if}
+      {#if serviceSettingsTab === 'appearance'}
       <div class="settings-section" data-testid="appearance-section">
         <h3>Appearance</h3>
         <div class="appearance-row">
@@ -1730,6 +1882,8 @@
           </button>
         </div>
       </div>
+      {/if}
+      {#if serviceSettingsTab === 'permissions'}
       <div class="settings-section">
         <div class="dialog-header">
           <h3>Permissions</h3>
@@ -1755,9 +1909,11 @@
           </ul>
         {/if}
       </div>
+      {/if}
       {#if modalError}
         <p class="error">{modalError}</p>
       {/if}
+      </div>
     </div>
   {:else if showSwitcher}
     <div class="add-dialog switcher" role="dialog" aria-label="Switch service" data-testid="switcher">
@@ -1789,6 +1945,11 @@
                 onclick={() => pickSwitcher(row.id)}
               >
                 <span class="switcher-name">{row.name}</span>
+                {#if workspaces.length > 1}
+                  <span class="switcher-workspace" data-testid="switcher-workspace">
+                    {workspaceNames.get(row.workspaceId) ?? ''}
+                  </span>
+                {/if}
                 {#if row.directCount + row.indirectCount > 0}
                   <span class="switcher-unread">{row.unreadLabel}</span>
                 {/if}
@@ -1800,10 +1961,15 @@
     </div>
   {:else if showSettings && settings}
     <div class="settings-screen" role="region" aria-label="Settings" data-testid="settings-dialog">
+      <button
+        type="button"
+        class="settings-close"
+        aria-label="Close settings"
+        onclick={() => toggleSettings(false)}
+      >✕</button>
       <nav class="settings-nav" aria-label="Settings sections">
         <div class="settings-nav-header">
           <span>Settings</span>
-          <button type="button" class="ghost" onclick={() => toggleSettings(false)}>✕</button>
         </div>
         <div role="tablist" aria-label="Settings sections">
           {#each SETTINGS_TABS as tab (tab.id)}
@@ -2392,6 +2558,28 @@
               />
             </label>
           {/if}
+          <label>
+            Workspace
+            <select bind:value={newWorkspaceId} data-testid="add-workspace">
+              {#each workspaces as ws (ws.id)}
+                <option value={ws.id}>{ws.icon ? `${ws.icon} ` : ''}{ws.name}</option>
+              {/each}
+              <option value={NEW_WORKSPACE}>+ New workspace...</option>
+            </select>
+          </label>
+          {#if newWorkspaceId === NEW_WORKSPACE}
+            <label>
+              New workspace name
+              <input
+                type="text"
+                bind:value={newWorkspaceName}
+                required
+                maxlength="50"
+                placeholder="Work"
+                data-testid="add-workspace-name"
+              />
+            </label>
+          {/if}
           <label class="checkbox">
             <input type="checkbox" bind:checked={newNotifications} />
             <span>Enable notifications</span>
@@ -2422,6 +2610,16 @@
           onclick={() => onReload(crashedActive.id)}
         >
           Reload now
+        </button>
+      </div>
+    </main>
+  {:else if services.length === 0 && workspaces.some((w) => !w.isActive && w.serviceCount > 0)}
+    <main class="empty" data-testid="empty-workspace">
+      <h1>{chipWorkspace?.name ?? 'This workspace'} is empty</h1>
+      <p>Add a service to this workspace, or switch to another one.</p>
+      <div class="actions">
+        <button type="button" class="primary" onclick={() => toggleAddForm(true)}>
+          Add service
         </button>
       </div>
     </main>
@@ -2462,6 +2660,69 @@
     padding: 14px 0 12px;
     background: var(--rail-bg);
     border-right: 1px solid var(--border);
+  }
+  .ws-chip {
+    position: relative;
+    flex: none;
+    width: 46px;
+    height: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--muted);
+    cursor: pointer;
+    transition:
+      background-color var(--t) ease,
+      border-color var(--t) ease,
+      opacity var(--t) ease;
+  }
+  .ws-chip:hover,
+  .ws-chip[aria-expanded='true'] {
+    background: var(--hover);
+    border-color: var(--border-strong);
+  }
+  /* With one workspace the chip only advertises that workspaces exist. */
+  .ws-chip.muted {
+    opacity: 0.6;
+  }
+  .ws-chip.muted:hover {
+    opacity: 1;
+  }
+  .ws-chip-mark {
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    border-radius: 7px;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 650;
+    pointer-events: none;
+  }
+  .ws-chip-mark.emoji {
+    background: transparent;
+    font-size: 16px;
+    line-height: 1;
+  }
+  .ws-chevron {
+    width: 12px;
+    height: 12px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .switcher-workspace {
+    margin-left: auto;
+    padding-right: 8px;
+    font-size: 11px;
+    color: var(--muted);
   }
   .services {
     flex: 1;
@@ -2691,11 +2952,14 @@
 
   /* Keyboard focus is always visible; mouse clicks don't draw a ring. */
   .service:focus-visible,
+  .ws-chip:focus-visible,
   .rail-btn:focus-visible,
   .add:focus-visible,
   .catalog-item:focus-visible,
+  .settings-pane button:focus-visible,
   .add-dialog button:focus-visible,
   .banner button:focus-visible,
+  .settings-pane input:focus-visible,
   .add-dialog input:focus-visible,
   .empty button:focus-visible {
     outline: none;
@@ -2821,6 +3085,7 @@
     color: var(--text);
     cursor: pointer;
   }
+  .settings-pane input[type='checkbox'],
   .add-dialog input[type='checkbox'] {
     width: 16px;
     height: 16px;
@@ -2955,6 +3220,7 @@
     justify-content: flex-end;
     gap: 8px;
   }
+  .settings-pane button:not(.swatch),
   .add-dialog button:not(.catalog-item),
   .banner button,
   .empty button {
@@ -2972,11 +3238,13 @@
       border-color var(--t) ease,
       color var(--t) ease;
   }
+  .settings-pane button:not(.swatch):hover,
   .add-dialog button:not(.catalog-item):hover,
   .banner button:hover,
   .empty button:hover {
     background: var(--hover);
   }
+  .settings-pane button.primary,
   .add-dialog button.primary,
   .fillbar button.primary,
   .empty button.primary {
@@ -2985,11 +3253,13 @@
     color: var(--accent-ink);
     font-weight: 600;
   }
+  .settings-pane button.primary:hover,
   .add-dialog button.primary:hover,
   .empty button.primary:hover {
     background: var(--accent-strong);
     border-color: var(--accent-strong);
   }
+  .settings-pane button:disabled,
   .add-dialog button:disabled {
     opacity: 0.45;
     cursor: default;
@@ -3081,10 +3351,33 @@
     align-items: center;
   }
   .settings-screen {
+    position: relative;
     display: flex;
     align-self: stretch;
     background: var(--bg);
     overflow: hidden;
+  }
+  .settings-close {
+    position: absolute;
+    top: 10px;
+    right: 12px;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 13px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    z-index: 1;
+    transition: background-color var(--t) ease, color var(--t) ease;
+  }
+  .settings-close:hover {
+    background: var(--hover);
+    color: var(--text);
   }
   .settings-nav {
     width: 168px;
@@ -3097,9 +3390,6 @@
     background: var(--rail-bg);
   }
   .settings-nav-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
     padding: 10px 12px 8px;
     font-size: 11px;
     font-weight: 650;
@@ -3349,9 +3639,18 @@
     justify-content: flex-start;
     flex-wrap: wrap;
   }
-  .import-dialog {
-    max-height: calc(100% - 80px);
-    overflow: auto;
+  .settings-nav-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+  }
+  .pane-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.005em;
+    color: var(--text);
   }
   .import-url {
     display: block;
@@ -3419,19 +3718,19 @@
   .about p {
     margin: 0 0 8px;
   }
-  .add-dialog button.swatch {
+  .settings-pane button.swatch {
     width: 26px;
     height: 26px;
     padding: 0;
     border-radius: 999px;
     border: 1px solid var(--border-strong);
   }
-  .add-dialog button.swatch.none {
+  .settings-pane button.swatch.none {
     background:
       linear-gradient(135deg, transparent 45%, var(--muted) 45%, var(--muted) 55%, transparent 55%),
       var(--bg);
   }
-  .add-dialog button.swatch.selected {
+  .settings-pane button.swatch.selected {
     box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent-strong);
   }
   .swatch.custom {
