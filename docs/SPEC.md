@@ -219,6 +219,7 @@ pub struct Config {
 pub struct Workspace {
     pub id: Uuid,
     pub name: String,
+    pub icon: Option<String>,         // schema v2: one emoji, or None for a first-letter mark
     pub service_ids: Vec<Uuid>,
     pub last_active_service_id: Option<Uuid>, // M1: shown first on restart/switch
 }
@@ -669,7 +670,12 @@ The Svelte UI webview fills the whole window and sits under the service webviews
 - Drag to reorder services and workspaces.
 - Empty state: "Add your first service" with the catalog.
 
-**Workspaces**: a named, ordered group of services. Each service belongs to exactly one workspace. Switching workspace activates that workspace's last active service.
+**Workspaces**: a named, ordered group of services (name up to 50 characters, optional emoji icon, at most 20 workspaces). Each service belongs to exactly one workspace. Switching workspace activates that workspace's last active service, or shows an empty service area when it has none. Full design and open items: `docs/plans/workspaces.md`.
+
+- A chip at the top of the rail shows the current workspace (emoji, or a coloured first letter) and opens a dropdown listing every workspace with its direct unread count. The chip is always shown, muted when only one workspace exists. With two or more, a badge on the chip counts unread in the workspaces not on screen. The dropdown is a sidebar modal (it hides the service area while open, like the quick switcher). Rows edit in place: rename, icon, move up or down, remove (the services move to the previous workspace, or the next when it was first, after a confirmation), and "+ New workspace".
+- The workspace on screen follows the active service: a toast click, quick switcher pick or link rule that activates a service in another workspace moves the rail there. Moving the service that is on screen to another workspace moves the rail with it.
+- The rail lists only the current workspace's services. The quick switcher searches every workspace and labels each result with its workspace when there are two or more. The service context menu has "Move to workspace". Add Service has a Workspace field (default: the current one, or create a new one).
+- Startup preloads notification-on services in every workspace, not only the first, so toasts arrive from workspaces that are not on screen.
 
 **Service context menu** (right-click): Reload, Mute notifications, Hibernate now, Clear data, Disable, Settings, Remove.
 
