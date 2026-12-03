@@ -98,9 +98,8 @@ export interface AddServiceInput {
   workspaceId?: string | null;
 }
 
-/** How a workspace looks: an emoji, a logo or picture, and a chip colour. */
+/** How a workspace looks: a picture (a picked icon or logo) and a chip colour. */
 export interface WorkspaceLook {
-  icon: string | null;
   image: string | null;
   color: string | null;
 }

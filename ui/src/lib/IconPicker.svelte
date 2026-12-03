@@ -1,60 +1,66 @@
 <script lang="ts">
-  // Searchable brand logo grid (SVG Logos + Simple Icons). Picking one rasterises it
+  // Searchable icon grid: brand logos plus general icons, filterable by category. Picking one rasterises it
   // to a small PNG and hands the data URL to `onpick`.
   import { SWATCHES, inkFor } from './appearance';
   import {
-    type BrandIcon,
-    brandSvg,
-    loadBrands,
-    rasteriseBrand,
-    searchBrands,
+    type LibIcon,
+    iconSvg,
+    listCategories,
+    loadIcons,
+    rasteriseIcon,
+    searchIcons,
     svgUrl,
-  } from './brands';
+  } from './iconlib';
 
   interface Props {
     /** The box colour the icon will sit on; decides the default tint of mono logos. */
     background?: string | null;
+    /** Tint for single-colour icons when there is no background colour to contrast with. */
+    fallbackTint?: string;
     onpick: (image: string) => void | Promise<void>;
   }
 
   const PAGE = 120;
 
-  let { background = null, onpick }: Props = $props();
+  let { background = null, fallbackTint = '#ffffff', onpick }: Props = $props();
 
-  let brands = $state<BrandIcon[] | null>(null);
+  let icons = $state<LibIcon[] | null>(null);
   let loadError = $state<string | null>(null);
   let query = $state('');
+  let category = $state('');
   let shown = $state(PAGE);
   // `null` = pick the readable ink for the background.
   let tint = $state<string | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
 
-  const effectiveTint = $derived(tint ?? inkFor(background) ?? '#ffffff');
-  const results = $derived(brands ? searchBrands(brands, query, 2000) : []);
+  const effectiveTint = $derived(tint ?? inkFor(background) ?? fallbackTint);
+  const categories = $derived(icons ? listCategories(icons) : []);
+  const results = $derived(icons ? searchIcons(icons, query, category, 2000) : []);
   const visible = $derived(results.slice(0, shown));
   const hasMono = $derived(visible.some((icon) => icon.mono));
 
   $effect(() => {
-    loadBrands().then(
-      (list) => (brands = list),
+    loadIcons().then(
+      (list) => (icons = list),
       (err) => (loadError = String(err)),
     );
   });
 
   $effect(() => {
     void query;
+    void category;
     shown = PAGE;
   });
 
-  async function pick(icon: BrandIcon) {
+  async function pick(icon: LibIcon) {
     if (busy) return;
     busy = true;
     error = null;
     try {
-      await onpick(await rasteriseBrand(icon, effectiveTint));
+      await onpick(await rasteriseIcon(icon, effectiveTint));
     } catch (err) {
-      error = `That logo could not be used (${String(err)})`;
+      error = `That icon could not be used (${String(err)})`;
     } finally {
       busy = false;
     }
@@ -66,16 +72,27 @@
   <input
     type="search"
     class="picker-search"
-    placeholder="Search logos, e.g. slack, notion, github"
-    aria-label="Search logos"
+    placeholder="Search icons, e.g. slack, mail, calendar"
+    aria-label="Search icons"
     data-testid="icon-search"
     autocomplete="off"
     autofocus
     bind:value={query}
   />
+  <select
+    class="picker-category"
+    aria-label="Category"
+    data-testid="icon-category"
+    bind:value={category}
+  >
+    <option value="">All categories</option>
+    {#each categories as cat (cat.name)}
+      <option value={cat.name}>{cat.name} ({cat.count})</option>
+    {/each}
+  </select>
   {#if hasMono}
-    <div class="picker-tints" role="group" aria-label="Colour for single-colour logos">
-      <span class="picker-label">Single-colour logos</span>
+    <div class="picker-tints" role="group" aria-label="Colour for single-colour icons">
+      <span class="picker-label">Single-colour icons</span>
       <button
         type="button"
         class="tint auto"
@@ -100,13 +117,13 @@
     </div>
   {/if}
   {#if loadError}
-    <p class="picker-note error" role="alert">The logo library did not load ({loadError}).</p>
-  {:else if !brands}
-    <p class="picker-note">Loading logos...</p>
+    <p class="picker-note error" role="alert">The icon library did not load ({loadError}).</p>
+  {:else if !icons}
+    <p class="picker-note">Loading icons...</p>
   {:else if results.length === 0}
-    <p class="picker-note">No logos match "{query}".</p>
+    <p class="picker-note">No icons match.</p>
   {:else}
-    <div class="picker-grid" role="listbox" aria-label="Logos">
+    <div class="picker-grid" role="listbox" aria-label="Icons">
       {#each visible as icon (icon.set + ':' + icon.name)}
         <button
           type="button"
@@ -119,7 +136,7 @@
           onclick={() => pick(icon)}
         >
           <img
-            src={svgUrl(brandSvg(icon, effectiveTint))}
+            src={svgUrl(iconSvg(icon, effectiveTint))}
             alt=""
             loading="lazy"
             draggable="false"
@@ -128,7 +145,7 @@
       {/each}
     </div>
     <div class="picker-foot">
-      <span>{results.length} logos</span>
+      <span>{results.length} icons</span>
       {#if results.length > shown}
         <button type="button" onclick={() => (shown += PAGE)}>Show more</button>
       {/if}
@@ -148,6 +165,14 @@
   }
   .picker-search {
     padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+  }
+  .picker-category {
+    padding: 5px 8px;
     border: 1px solid var(--border);
     border-radius: 7px;
     background: var(--surface);

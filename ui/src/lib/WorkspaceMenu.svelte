@@ -9,7 +9,6 @@
   import { SWATCHES, inkFor } from './appearance';
   import IconPicker from './IconPicker.svelte';
   import {
-    ICON_CHOICES,
     countLabel,
     workspaceColor,
     workspaceInitial,
@@ -30,7 +29,6 @@
   // `null` = nothing being edited, 'new' = the creation row, otherwise a workspace id.
   let editing = $state<string | null>(null);
   let name = $state('');
-  let icon = $state<string | null>(null);
   let image = $state<string | null>(null);
   let color = $state<string | null>(null);
   let showLogos = $state(false);
@@ -46,7 +44,6 @@
   function startEdit(ws: WorkspaceSummary) {
     editing = ws.id;
     name = ws.name;
-    icon = ws.icon;
     image = ws.image;
     color = ws.color;
     showLogos = false;
@@ -57,7 +54,6 @@
   function startNew() {
     editing = 'new';
     name = '';
-    icon = null;
     image = null;
     color = null;
     showLogos = false;
@@ -75,9 +71,9 @@
     error = null;
     try {
       if (editing === 'new') {
-        editing = await addWorkspace(name, { icon, image, color });
+        editing = await addWorkspace(name, { image, color });
       } else if (editing) {
-        await updateWorkspace(editing, name, { icon, image, color });
+        await updateWorkspace(editing, name, { image, color });
       }
       await onchanged();
     } catch (err) {
@@ -146,7 +142,7 @@
         class:selected={editing === ws.id}
         onclick={() => startEdit(ws)}
       >
-        {@render mark(ws.id, ws.name, ws.icon, ws.image, ws.color)}
+        {@render mark(ws.id, ws.name, ws.image, ws.color)}
         <span class="ws-name">{ws.name}</span>
       </button>
     {/each}
@@ -182,7 +178,7 @@
                 onclick={() => onswitch(ws.id)}
               >
                 <span class="ws-check" aria-hidden="true">{ws.isActive ? '✓' : ''}</span>
-                {@render mark(ws.id, ws.name, ws.icon, ws.image, ws.color)}
+                {@render mark(ws.id, ws.name, ws.image, ws.color)}
                 <span class="ws-name">{ws.name}</span>
                 {#if ws.unreadDirect > 0}
                   <span class="ws-unread">{countLabel(ws.unreadDirect)}</span>
@@ -217,17 +213,12 @@
 {#snippet mark(
   id: string,
   label: string,
-  emoji: string | null,
   picture: string | null,
   tile: string | null,
 )}
   {#if picture}
     <span class="ws-mark image" style:background={tile ?? undefined} aria-hidden="true">
       <img src={picture} alt="" draggable="false" />
-    </span>
-  {:else if emoji}
-    <span class="ws-mark emoji" style:background={tile ?? undefined} aria-hidden="true">
-      {emoji}
     </span>
   {:else}
     <span
@@ -243,7 +234,7 @@
 
 {#snippet editor(id: string)}
   <div class="ws-fields">
-    <span class="ws-mark-wrap">{@render mark(id, name || '?', icon, image, color)}</span>
+    <span class="ws-mark-wrap">{@render mark(id, name || '?', image, color)}</span>
     <!-- svelte-ignore a11y_autofocus -->
     <input
       type="text"
@@ -256,29 +247,6 @@
       autocomplete="off"
       bind:value={name}
     />
-  </div>
-  <div class="ws-icons" role="group" aria-label="Icon">
-    <button
-      type="button"
-      class="ws-icon-choice"
-      class:selected={icon === null}
-      title="Use the first letter"
-      aria-label="No icon"
-      onclick={() => (icon = null)}
-    >
-      Aa
-    </button>
-    {#each ICON_CHOICES as choice (choice)}
-      <button
-        type="button"
-        class="ws-icon-choice"
-        class:selected={icon === choice}
-        aria-label={`Icon ${choice}`}
-        onclick={() => (icon = choice)}
-      >
-        {choice}
-      </button>
-    {/each}
   </div>
   <div class="ws-colors" role="group" aria-label="Background colour" data-testid="workspace-colors">
     <span class="ws-label">Colour</span>
@@ -317,10 +285,10 @@
       aria-expanded={showLogos}
       onclick={() => (showLogos = !showLogos)}
     >
-      {showLogos ? 'Hide logos' : 'Choose a logo...'}
+      {showLogos ? 'Hide icons' : 'Choose an icon...'}
     </button>
     {#if image}
-      <button type="button" onclick={() => (image = null)}>Remove logo</button>
+      <button type="button" onclick={() => (image = null)}>Remove icon</button>
     {/if}
   </div>
   {#if showLogos}
@@ -332,18 +300,6 @@
       }}
     />
   {/if}
-  <input
-    type="text"
-    class="ws-input small"
-    placeholder="Or paste any emoji"
-    aria-label="Custom emoji"
-    autocomplete="off"
-    value={icon && !ICON_CHOICES.includes(icon) ? icon : ''}
-    oninput={(e) => {
-      const v = e.currentTarget.value.trim();
-      if (v) icon = v;
-    }}
-  />
   {#if error}
     <p class="ws-error" role="alert">{error}</p>
   {/if}
@@ -638,11 +594,6 @@
     display: flex;
     gap: 6px;
   }
-  .ws-mark.emoji {
-    background: var(--hover);
-    font-size: 16px;
-    line-height: 1;
-  }
   .ws-name {
     flex: 1;
     min-width: 0;
@@ -720,32 +671,6 @@
     background: var(--bg);
     color: var(--text);
     font: inherit;
-  }
-  .ws-input.small {
-    flex: none;
-    font-size: 12px;
-  }
-  .ws-icons {
-    display: grid;
-    grid-template-columns: repeat(9, 1fr);
-    gap: 3px;
-  }
-  .ws-icon-choice {
-    height: 28px;
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: 7px;
-    background: transparent;
-    color: var(--muted);
-    font-size: 15px;
-    cursor: pointer;
-  }
-  .ws-icon-choice:hover {
-    background: var(--border);
-  }
-  .ws-icon-choice.selected {
-    border-color: var(--accent);
-    background: var(--accent-soft);
   }
   .ws-actions {
     display: flex;

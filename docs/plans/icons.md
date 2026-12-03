@@ -1,6 +1,6 @@
 # Icon library and workspace colours
 
-Status: built; live verification pending. `ui/dist` gains two lazy chunks (4.7 MB and 8.9 MB raw, about 5 MB gzipped).
+Status: built; live verification pending. `ui/dist` gains two lazy chunks (four lazy chunks, about 17 MB raw and 5.7 MB gzipped in total).
 
 ## Goal
 
@@ -12,6 +12,11 @@ Status: built; live verification pending. `ui/dist` gains two lazy chunks (4.7 M
 - Icon sets: `@iconify-json/logos` (SVG Logos, full colour, ~2,300) and
   `@iconify-json/simple-icons` (mono, ~3,700). Both are CC0-1.0. Logos are still
   trademarks of their owners; Pingilot only offers them as user-chosen icons.
+- General icons: `@iconify-json/tabler` (bodies) plus `@tabler/icons` (categories and tags),
+  both MIT. Tabler's own `Brand` category is left out because the logo sets cover it.
+  The picker has a category select (Logos first) and searches names and tags.
+- The workspace emoji picker was removed; a workspace now takes a picked icon and a colour.
+  `Workspace.icon` (emoji) is still in the schema but nothing sets it.
 - Offline: both JSON files are bundled by Vite as lazy chunks, imported only when the
   picker opens. Nothing is fetched at runtime.
 - Storage: a picked logo is rasterised in the UI to a 96 px PNG data URL and stored in

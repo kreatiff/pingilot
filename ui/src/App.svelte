@@ -1182,7 +1182,7 @@
     try {
       let workspaceId = newWorkspaceId || null;
       if (newWorkspaceId === NEW_WORKSPACE) {
-        workspaceId = await addWorkspace(newWorkspaceName, { icon: null, image: null, color: null });
+        workspaceId = await addWorkspace(newWorkspaceName, { image: null, color: null });
       }
       const id = await addService({
         workspaceId,
@@ -1246,14 +1246,6 @@
             aria-hidden="true"
           >
             <img src={chipWorkspace.image} alt="" draggable="false" />
-          </span>
-        {:else if chipWorkspace.icon}
-          <span
-            class="ws-chip-mark emoji"
-            style:background={chipWorkspace.color ?? undefined}
-            aria-hidden="true"
-          >
-            {chipWorkspace.icon}
           </span>
         {:else}
           <span
@@ -1853,7 +1845,7 @@
                   aria-expanded={showLogoPicker}
                   onclick={() => (showLogoPicker = !showLogoPicker)}
                 >
-                  {showLogoPicker ? 'Hide logos' : 'Choose a logo...'}
+                  {showLogoPicker ? 'Hide icons' : 'Choose an icon...'}
                 </button>
                 {#if settingsService.appearance.image}
                   <button type="button" onclick={() => saveAppearance({ image: null })}>
@@ -1867,6 +1859,7 @@
         {#if showLogoPicker}
           <IconPicker
             background={settingsService.appearance.background}
+            fallbackTint="#9ca3af"
             onpick={async (picked) => {
               await saveAppearance({ image: picked });
               showLogoPicker = false;
@@ -2597,7 +2590,7 @@
             Workspace
             <select bind:value={newWorkspaceId} data-testid="add-workspace">
               {#each workspaces as ws (ws.id)}
-                <option value={ws.id}>{ws.icon ? `${ws.icon} ` : ''}{ws.name}</option>
+                <option value={ws.id}>{ws.name}</option>
               {/each}
               <option value={NEW_WORKSPACE}>+ New workspace...</option>
             </select>
@@ -2747,10 +2740,6 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
-  }
-  .ws-chip-mark.emoji {
-    font-size: 16px;
-    line-height: 1;
   }
   .ws-chevron {
     width: 12px;

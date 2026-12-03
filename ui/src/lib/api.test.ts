@@ -105,7 +105,7 @@ describe('ui api wrappers', () => {
     expect(await switchWorkspace('ws-2')).toBe('svc-1');
     expect(invokeMock).toHaveBeenCalledWith('switch_workspace', { id: 'ws-2' });
 
-    const look = { icon: null, image: 'data:image/png;base64,AA==', color: '#112233' };
+    const look = { image: 'data:image/png;base64,AA==', color: '#112233' };
     invokeMock.mockResolvedValueOnce('ws-3');
     expect(await addWorkspace('Play', look)).toBe('ws-3');
     expect(invokeMock).toHaveBeenCalledWith('add_workspace', { name: 'Play', ...look });

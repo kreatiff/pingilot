@@ -12,6 +12,8 @@
   "dependencies": {
     "@iconify-json/logos": "^1.2.21",
     "@iconify-json/simple-icons": "^1.2.105",
+    "@iconify-json/tabler": "^1.2.49",
+    "@tabler/icons": "^3.55.0",
     "@tauri-apps/api": "^2.12.5"
   },
   "devDependencies": {

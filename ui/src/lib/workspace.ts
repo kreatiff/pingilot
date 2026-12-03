@@ -32,10 +32,3 @@ export function countLabel(count: number): string {
   if (count <= 0) return '';
   return count > 99 ? '99+' : String(count);
 }
-
-/** Common workspace icons offered in the picker; anything else can be pasted. */
-export const ICON_CHOICES = [
-  '🏢', '🏠', '💼', '🎮', '🎓', '🛒', '🤝', '📣',
-  '💬', '📧', '🧪', '🛠️', '📊', '🎨', '🎧', '🌍',
-  '🔒', '⭐', '🚀', '🧠', '❤️', '🍿', '🏋️', '✈️',
-];
