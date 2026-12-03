@@ -253,14 +253,13 @@ impl<H: WebviewHost> ServiceManager<H> {
 
     /// SPEC "Startup": return remaining enabled services with notifications
     /// turned on so `runtime::startup` can preload them staggered every 500 ms.
+    /// Scans all workspaces so services outside the first workspace still receive
+    /// notifications at startup.
     pub fn preload_targets(&self, state: &AppState) -> Vec<ServiceId> {
         let cfg = state.read_config();
-        let Some(ws) = cfg.workspaces.first() else {
-            return Vec::new();
-        };
-        ws.service_ids
+        cfg.workspaces
             .iter()
-            .copied()
+            .flat_map(|ws| ws.service_ids.iter().copied())
             .filter(|id| {
                 self.active != Some(*id)
                     && state.lifecycle(*id) == Lifecycle::Unloaded
@@ -1020,6 +1019,10 @@ pub mod runtime {
                 let _ = app_handle.emit("shortcut", "activated");
                 let _ = app_handle.emit("service-state-changed", id);
             }
+            Some(UiShortcut::WorkspaceChanged) => {
+                crate::badges::sync_shell_badges(app_handle);
+                let _ = app_handle.emit("shortcut", "activated");
+            }
             Some(UiShortcut::DndToggled) => {
                 let dnd: crate::ui_api::DndDto = state.read_config().settings.dnd.into();
                 let _ = app_handle.emit("dnd-changed", dnd);
@@ -1155,6 +1158,18 @@ pub mod runtime {
         let sink = event_sink(app_handle.clone());
         with_manager(|manager| manager.activate(&state, id, sink));
         crate::badges::sync_shell_badges(app_handle);
+    }
+
+    pub fn switch_workspace(
+        app_handle: &AppHandle,
+        ws: pingilot_core::WorkspaceId,
+    ) -> Result<Option<ServiceId>, String> {
+        let state = app_handle.state::<AppState>();
+        let sink = event_sink(app_handle.clone());
+        let result = with_manager(|manager| manager.switch_workspace(&state, ws, sink))
+            .unwrap_or_else(|| Err("not ready".into()));
+        crate::badges::sync_shell_badges(app_handle);
+        result
     }
 
     pub fn relayout(bounds: Rect) {
@@ -1732,6 +1747,53 @@ mod tests {
         assert_eq!(state.lifecycle(b.id), Lifecycle::Loading);
         manager.handle_host_event(&state, b.id, HostEvent::NavigationCompleted);
         assert_eq!(state.lifecycle(b.id), Lifecycle::Background);
+    }
+
+    #[test]
+    fn preload_targets_spans_all_workspaces() {
+        // Regression test: preload_targets previously only looked at workspaces.first(),
+        // so notification services in workspace 2+ were never preloaded at startup.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let a = service(true); // ws1, notifications ON
+        let mut b = service(true); // ws2, notifications ON
+        b.notifications.enabled = true;
+        let mut c = service(true); // ws2, notifications OFF
+        c.notifications.enabled = false;
+        {
+            let mut cfg = pingilot_core::config::Config::default();
+            let mut ws1 = Workspace::new("Work");
+            ws1.service_ids = vec![a.id];
+            let mut ws2 = Workspace::new("Personal");
+            ws2.service_ids = vec![b.id, c.id];
+            cfg.workspaces.push(ws1);
+            cfg.workspaces.push(ws2);
+            cfg.services.push(a.clone());
+            cfg.services.push(b.clone());
+            cfg.services.push(c.clone());
+            pingilot_core::config::save(&path, &cfg).expect("save");
+        }
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+        // startup activates the first enabled service in ws1 (a).
+        manager.startup(&state, no_sink());
+        manager.handle_host_event(&state, a.id, HostEvent::NavigationCompleted);
+
+        let targets = manager.preload_targets(&state);
+        // b is in ws2 but has notifications ON — it must appear.
+        // c is in ws2 with notifications OFF — must be absent.
+        assert!(
+            targets.contains(&b.id),
+            "ws2 notification service must be preloaded"
+        );
+        assert!(
+            !targets.contains(&c.id),
+            "notifications-off service must be excluded"
+        );
+        assert!(
+            !targets.contains(&a.id),
+            "already-active service must be excluded"
+        );
     }
 
     #[test]
