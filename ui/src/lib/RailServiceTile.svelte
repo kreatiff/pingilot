@@ -159,17 +159,21 @@
   .service:hover {
     background: var(--hover);
   }
-  /* Active bar on the rail's left edge: the tile sits 10px in, so reach back 10px. */
+  /* Active bar on the folder container's left border: the tile sits 6px inside it. */
   .service.active::before {
     content: '';
     position: absolute;
-    left: -10px;
+    left: -6px;
     top: 50%;
     width: 4px;
     height: 24px;
     margin-top: -12px;
     border-radius: 0 4px 4px 0;
     background: var(--accent);
+  }
+  /* Without a folder container (one workspace) the bar stays on the rail's edge. */
+  :global(.flat) .service.active::before {
+    left: -10px;
   }
   .service.dimmed {
     opacity: 0.55;
