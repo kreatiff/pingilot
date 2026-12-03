@@ -155,9 +155,14 @@ export function searchIcons(
 }
 
 /** A standalone SVG document for the icon, with `tint` applied to mono icons. */
-export function iconSvg(icon: LibIcon, tint = '#ffffff', size?: number): string {
+export function iconSvg(
+  icon: LibIcon,
+  tint = '#ffffff',
+  size?: number | { width: number; height: number },
+): string {
   const body = icon.mono ? icon.body.replaceAll('currentColor', tint) : icon.body;
-  const dims = size ? ` width="${size}" height="${size}"` : '';
+  const box = typeof size === 'number' ? { width: size, height: size } : size;
+  const dims = box ? ` width="${box.width}" height="${box.height}"` : '';
   return (
     `<svg xmlns="http://www.w3.org/2000/svg"${dims} ` +
     `viewBox="0 0 ${icon.width} ${icon.height}">${body}</svg>`
@@ -170,20 +175,28 @@ export function svgUrl(svg: string): string {
 
 /** Draw the icon onto a transparent 96 px canvas with a little padding; return a PNG data URL. */
 export async function rasteriseIcon(icon: LibIcon, tint?: string): Promise<string> {
+  // Fit the icon inside the padded square keeping its own aspect ratio. The SVG is
+  // rendered at exactly that size and drawn 1:1, so a non-square logo is never stretched.
+  const pad = Math.round(ICON_SIZE * 0.1);
+  const box = ICON_SIZE - pad * 2;
+  const scale = Math.min(box / icon.width, box / icon.height);
+  const width = Math.max(1, Math.round(icon.width * scale));
+  const height = Math.max(1, Math.round(icon.height * scale));
   const image = new Image();
   image.decoding = 'async';
-  image.src = svgUrl(iconSvg(icon, tint, ICON_SIZE));
+  image.src = svgUrl(iconSvg(icon, tint, { width, height }));
   await image.decode();
   const canvas = document.createElement('canvas');
   canvas.width = ICON_SIZE;
   canvas.height = ICON_SIZE;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('canvas is not available');
-  const pad = Math.round(ICON_SIZE * 0.1);
-  const box = ICON_SIZE - pad * 2;
-  const scale = Math.min(box / icon.width, box / icon.height);
-  const w = icon.width * scale;
-  const h = icon.height * scale;
-  ctx.drawImage(image, (ICON_SIZE - w) / 2, (ICON_SIZE - h) / 2, w, h);
+  ctx.drawImage(
+    image,
+    Math.round((ICON_SIZE - width) / 2),
+    Math.round((ICON_SIZE - height) / 2),
+    width,
+    height,
+  );
   return canvas.toDataURL('image/png');
 }

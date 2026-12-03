@@ -99,6 +99,13 @@ describe('iconSvg', () => {
     expect(iconSvg(icon('x'), '#ff0000')).not.toContain('#ff0000');
   });
 
+  it('keeps a wide icon aspect ratio when given a box', () => {
+    const wide = icon('wide', { width: 200, height: 100 });
+    const svg = iconSvg(wide, '#fff', { width: 76, height: 38 });
+    expect(svg).toContain('width="76" height="38"');
+    expect(svg).toContain('viewBox="0 0 200 100"');
+  });
+
   it('sets a size when asked', () => {
     expect(iconSvg(icon('x'), '#fff', 96)).toContain('width="96" height="96"');
     expect(iconSvg(icon('x'))).not.toContain('width=');
