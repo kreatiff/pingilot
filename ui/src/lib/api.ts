@@ -47,6 +47,7 @@ export type { Appearance };
 
 export interface ServiceSummary {
   id: string;
+  workspaceId: string;
   recipeId: string;
   name: string;
   state: ServiceLifecycle;
@@ -93,6 +94,20 @@ export interface AddServiceInput {
   teamId?: string | null;
   customUrl?: string | null;
   notificationsEnabled?: boolean;
+  /** Defaults to the workspace being shown. */
+  workspaceId?: string | null;
+}
+
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  /** A single emoji, or null for the first-letter fallback. */
+  icon: string | null;
+  serviceCount: number;
+  enabledCount: number;
+  unreadDirect: number;
+  unreadIndirect: number;
+  isActive: boolean;
 }
 
 export interface DndSchedule {
@@ -160,6 +175,67 @@ export async function listServices(): Promise<ServiceSummary[]> {
   }
 }
 
+/** Every service in every workspace (the quick switcher searches all of them). */
+export async function listAllServices(): Promise<ServiceSummary[]> {
+  try {
+    return await invoke<ServiceSummary[]>('list_all_services');
+  } catch {
+    return [];
+  }
+}
+
+export async function listWorkspaces(): Promise<WorkspaceSummary[]> {
+  try {
+    return await invoke<WorkspaceSummary[]>('list_workspaces');
+  } catch {
+    return [];
+  }
+}
+
+/** Rejects with a message the UI can show (empty name, bad icon, too many). */
+export async function addWorkspace(name: string, icon: string | null): Promise<string> {
+  return invoke<string>('add_workspace', { name, icon });
+}
+
+export async function updateWorkspace(
+  id: string,
+  name: string,
+  icon: string | null,
+): Promise<void> {
+  await invoke('update_workspace', { id, name, icon });
+}
+
+/** Returns the id of the workspace that received the removed one's services. */
+export async function removeWorkspace(id: string): Promise<string> {
+  return invoke<string>('remove_workspace', { id });
+}
+
+export async function reorderWorkspace(id: string, newIndex: number): Promise<void> {
+  await invoke('reorder_workspace', { id, newIndex });
+}
+
+/** Returns the service that will be showing, or null for an empty workspace. */
+export async function switchWorkspace(id: string): Promise<string | null> {
+  return invoke<string | null>('switch_workspace', { id });
+}
+
+export async function moveServiceToWorkspace(
+  serviceId: string,
+  workspaceId: string,
+  index?: number,
+): Promise<void> {
+  await invoke('move_service_to_workspace', {
+    serviceId,
+    workspaceId,
+    index: index ?? null,
+  });
+}
+
+/** Workspaces were added, renamed, reordered, removed or switched. */
+export async function onWorkspacesChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen('workspaces-changed', () => handler());
+}
+
 export async function listRecipes(): Promise<RecipeSummary[]> {
   try {
     return await invoke<RecipeSummary[]>('list_recipes');
@@ -175,6 +251,7 @@ export async function addService(input: AddServiceInput): Promise<string> {
     teamId: input.teamId ?? null,
     customUrl: input.customUrl ?? null,
     notificationsEnabled: input.notificationsEnabled ?? true,
+    workspaceId: input.workspaceId ?? null,
   });
 }
 

@@ -20,6 +20,9 @@ import {
   getDiagnostics,
   getDnd,
   getServiceSettings,
+  listWorkspaces,
+  moveServiceToWorkspace,
+  switchWorkspace,
   updateServiceBadge,
   listPermissionPrompts,
   listRecipes,
@@ -92,6 +95,23 @@ describe('ui api wrappers', () => {
     expect(invokeMock).toHaveBeenCalledWith('list_recipes');
   });
 
+  it('workspace wrappers invoke the expected commands', async () => {
+    invokeMock.mockRejectedValueOnce(new Error('not in tauri'));
+    expect(await listWorkspaces()).toEqual([]);
+
+    invokeMock.mockResolvedValueOnce('svc-1');
+    expect(await switchWorkspace('ws-2')).toBe('svc-1');
+    expect(invokeMock).toHaveBeenCalledWith('switch_workspace', { id: 'ws-2' });
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await moveServiceToWorkspace('svc-1', 'ws-2');
+    expect(invokeMock).toHaveBeenCalledWith('move_service_to_workspace', {
+      serviceId: 'svc-1',
+      workspaceId: 'ws-2',
+      index: null,
+    });
+  });
+
   it('addService, addCustomService, activateService, and setModalOpen invoke expected commands', async () => {
     invokeMock.mockResolvedValueOnce('svc-slack');
     expect(
@@ -108,6 +128,7 @@ describe('ui api wrappers', () => {
       teamId: 'acme',
       customUrl: null,
       notificationsEnabled: false,
+      workspaceId: null,
     });
 
     invokeMock.mockResolvedValueOnce('svc-1');
