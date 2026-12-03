@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LOGOS, type LibIcon, iconSvg, listCategories, searchIcons } from './iconlib';
+import { LOGOS, type LibIcon, iconSvg, listCategories, scopeIcons, searchIcons } from './iconlib';
 
 function icon(name: string, over: Partial<LibIcon> = {}): LibIcon {
   const mono = over.mono ?? false;
@@ -60,6 +60,25 @@ describe('searchIcons', () => {
     expect(searchIcons(all, '', 'Buildings').map((i) => i.name)).toEqual(['home']);
     expect(searchIcons(all, 'mail', LOGOS)).toEqual([]);
     expect(searchIcons(all, 'slack', LOGOS).length).toBeGreaterThan(0);
+  });
+});
+
+describe('scopeIcons', () => {
+  it('splits logos from general icons', () => {
+    expect(scopeIcons(all, 'all')).toHaveLength(all.length);
+    const logos = scopeIcons(all, 'logos');
+    expect(logos).toHaveLength(7);
+    expect(logos.every((i) => i.category === LOGOS)).toBe(true);
+    const general = scopeIcons(all, 'icons');
+    expect(general.map((i) => i.name)).toEqual(['home', 'mail', 'mail-filled']);
+  });
+
+  it('keeps categories honest for each scope', () => {
+    expect(listCategories(scopeIcons(all, 'icons')).map((c) => c.name)).toEqual([
+      'Buildings',
+      'Communication',
+    ]);
+    expect(listCategories(scopeIcons(all, 'logos')).map((c) => c.name)).toEqual([LOGOS]);
   });
 });
 

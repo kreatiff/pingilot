@@ -5,9 +5,11 @@
   import {
     type LibIcon,
     iconSvg,
+    type IconScope,
     listCategories,
     loadIcons,
     rasteriseIcon,
+    scopeIcons,
     searchIcons,
     svgUrl,
   } from './iconlib';
@@ -17,12 +19,22 @@
     background?: string | null;
     /** Tint for single-colour icons when there is no background colour to contrast with. */
     fallbackTint?: string;
+    /** What to offer. `'all'` keeps the service Appearance tab as it was. */
+    scope?: IconScope;
+    /** Focus the search box on mount; turn off when embedded next to other inputs. */
+    autofocus?: boolean;
     onpick: (image: string) => void | Promise<void>;
   }
 
   const PAGE = 120;
 
-  let { background = null, fallbackTint = '#ffffff', onpick }: Props = $props();
+  let {
+    background = null,
+    fallbackTint = '#ffffff',
+    scope = 'all',
+    autofocus = true,
+    onpick,
+  }: Props = $props();
 
   let icons = $state<LibIcon[] | null>(null);
   let loadError = $state<string | null>(null);
@@ -35,8 +47,10 @@
   let error = $state<string | null>(null);
 
   const effectiveTint = $derived(tint ?? inkFor(background) ?? fallbackTint);
-  const categories = $derived(icons ? listCategories(icons) : []);
-  const results = $derived(icons ? searchIcons(icons, query, category, 2000) : []);
+  const pool = $derived(icons ? scopeIcons(icons, scope) : []);
+  // The logo sets carry no categories of their own, so that scope shows search only.
+  const categories = $derived(scope === 'logos' ? [] : listCategories(pool));
+  const results = $derived(searchIcons(pool, query, category, 2000));
   const visible = $derived(results.slice(0, shown));
   const hasMono = $derived(visible.some((icon) => icon.mono));
 
@@ -76,9 +90,10 @@
     aria-label="Search icons"
     data-testid="icon-search"
     autocomplete="off"
-    autofocus
+    {autofocus}
     bind:value={query}
   />
+  {#if categories.length > 0}
   <select
     class="picker-category"
     aria-label="Category"
@@ -90,6 +105,7 @@
       <option value={cat.name}>{cat.name} ({cat.count})</option>
     {/each}
   </select>
+  {/if}
   {#if hasMono}
     <div class="picker-tints" role="group" aria-label="Colour for single-colour icons">
       <span class="picker-label">Single-colour icons</span>

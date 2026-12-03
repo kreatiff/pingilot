@@ -101,6 +101,14 @@ export function loadIcons(): Promise<LibIcon[]> {
   return loading;
 }
 
+/** Which icons a picker offers: everything, only general icons, or only logos. */
+export type IconScope = 'all' | 'icons' | 'logos';
+
+export function scopeIcons(all: LibIcon[], scope: IconScope): LibIcon[] {
+  if (scope === 'all') return all;
+  return all.filter((icon) => (icon.category === LOGOS) === (scope === 'logos'));
+}
+
 /** Categories present in `all`, with counts: Logos first, then the rest alphabetically. */
 export function listCategories(all: LibIcon[]): { name: string; count: number }[] {
   const counts = new Map<string, number>();
