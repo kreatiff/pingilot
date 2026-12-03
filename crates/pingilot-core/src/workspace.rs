@@ -6,6 +6,7 @@
 use uuid::Uuid;
 
 use crate::ServiceId;
+use crate::appearance::{AppearanceError, clean_color, clean_image};
 use crate::config::{Config, Workspace};
 
 /// Name of the workspace created when none exists.
@@ -27,6 +28,8 @@ pub enum WorkspaceError {
     InvalidIcon,
     #[error("at most {MAX_WORKSPACES} workspaces are allowed")]
     TooMany,
+    #[error(transparent)]
+    Look(#[from] AppearanceError),
 }
 
 /// Longest workspace name, in characters.
@@ -166,6 +169,29 @@ pub fn update_workspace(
     let i = index_of(config, id)?;
     config.workspaces[i].name = name;
     config.workspaces[i].icon = icon;
+    Ok(())
+}
+
+/// Check a workspace's picture and colour without touching a config, so a caller
+/// can reject bad input before it changes anything.
+pub fn clean_look(
+    image: Option<String>,
+    color: Option<String>,
+) -> Result<(Option<String>, Option<String>), WorkspaceError> {
+    Ok((clean_image(image)?, clean_color(color)?))
+}
+
+/// Set a workspace's picture (a rasterised logo or upload) and chip colour.
+pub fn set_workspace_look(
+    config: &mut Config,
+    id: Uuid,
+    image: Option<String>,
+    color: Option<String>,
+) -> Result<(), WorkspaceError> {
+    let (image, color) = clean_look(image, color)?;
+    let i = index_of(config, id)?;
+    config.workspaces[i].image = image;
+    config.workspaces[i].color = color;
     Ok(())
 }
 
@@ -480,6 +506,32 @@ mod tests {
         update_workspace(&mut config, id, "n", None).unwrap();
         let ws = config.workspaces.iter().find(|w| w.id == id).unwrap();
         assert_eq!(ws.icon, None, "update with None clears the icon");
+    }
+
+    #[test]
+    fn looks_are_validated_and_normalised() {
+        let mut config = Config::default();
+        let id = add_workspace(&mut config, "w", None).unwrap();
+        let png = "data:image/png;base64,iVBORw0KGgo=".to_owned();
+        set_workspace_look(&mut config, id, Some(png.clone()), Some("#ABC".into())).unwrap();
+        assert_eq!(config.workspaces[0].image.as_deref(), Some(png.as_str()));
+        assert_eq!(config.workspaces[0].color.as_deref(), Some("#aabbcc"));
+        assert!(matches!(
+            set_workspace_look(&mut config, id, None, Some("red".into())),
+            Err(WorkspaceError::Look(AppearanceError::BadColor))
+        ));
+        assert!(matches!(
+            set_workspace_look(&mut config, id, Some("https://x/a.png".into()), None),
+            Err(WorkspaceError::Look(AppearanceError::BadImage))
+        ));
+        // A rejected change leaves the old look alone.
+        assert_eq!(config.workspaces[0].color.as_deref(), Some("#aabbcc"));
+        set_workspace_look(&mut config, id, None, None).unwrap();
+        assert_eq!(config.workspaces[0].image, None);
+        assert!(matches!(
+            set_workspace_look(&mut config, Uuid::now_v7(), None, None),
+            Err(WorkspaceError::WorkspaceNotFound)
+        ));
     }
 
     #[test]

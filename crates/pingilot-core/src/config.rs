@@ -46,6 +46,11 @@ pub struct Workspace {
     pub name: String,
     /// A single emoji, or `None` for the first-letter fallback. Added in schema v2.
     pub icon: Option<String>,
+    /// PNG/JPEG/WebP data URL shown instead of `icon` (a rasterised brand logo or
+    /// picture). Added with schema v2.
+    pub image: Option<String>,
+    /// Chip background as `#rrggbb`. Added with schema v2.
+    pub color: Option<String>,
     pub service_ids: Vec<ServiceId>,
     /// SPEC "Startup": the service to show when this workspace is shown,
     /// provided it's still in `service_ids` and enabled. Added in M1; not in
@@ -59,6 +64,8 @@ impl Workspace {
             id: Uuid::now_v7(),
             name: name.into(),
             icon: None,
+            image: None,
+            color: None,
             service_ids: Vec::new(),
             last_active_service_id: None,
         }
@@ -655,12 +662,14 @@ pub fn migrate(mut value: Value) -> Result<Config, ConfigError> {
     Ok(serde_json::from_value(value)?)
 }
 
-/// v1 -> v2: workspaces gain `icon` (null).
+/// v1 -> v2: workspaces gain `icon`, `image` and `color` (null).
 fn migrate_v1_to_v2(mut value: Value) -> Value {
     if let Some(list) = value.get_mut("workspaces").and_then(Value::as_array_mut) {
         for ws in list {
             if let Some(obj) = ws.as_object_mut() {
                 obj.entry("icon").or_insert(Value::Null);
+                obj.entry("image").or_insert(Value::Null);
+                obj.entry("color").or_insert(Value::Null);
             }
         }
     }

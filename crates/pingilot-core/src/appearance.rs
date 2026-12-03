@@ -71,7 +71,7 @@ fn clean_text(text: Option<String>) -> Result<Option<String>, AppearanceError> {
     Ok(Some(text.to_owned()))
 }
 
-fn clean_color(color: Option<String>) -> Result<Option<String>, AppearanceError> {
+pub(crate) fn clean_color(color: Option<String>) -> Result<Option<String>, AppearanceError> {
     let Some(color) = color else { return Ok(None) };
     let color = color.trim();
     if color.is_empty() {
@@ -93,7 +93,7 @@ fn clean_color(color: Option<String>) -> Result<Option<String>, AppearanceError>
     Ok(Some(format!("#{full}")))
 }
 
-fn clean_image(image: Option<String>) -> Result<Option<String>, AppearanceError> {
+pub(crate) fn clean_image(image: Option<String>) -> Result<Option<String>, AppearanceError> {
     let Some(image) = image else { return Ok(None) };
     let image = image.trim();
     if image.is_empty() {
