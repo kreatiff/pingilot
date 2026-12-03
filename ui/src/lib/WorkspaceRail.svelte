@@ -149,10 +149,14 @@
   }
   .wr-mark.image {
     padding: 4px;
+    /* Fixed 1fr track: an auto track grows to the image's natural size and spills out of the bottom. */
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   }
   .wr-mark.image img {
     width: 100%;
     height: 100%;
+    min-height: 0;
+    min-width: 0;
     object-fit: contain;
   }
   .wr-badge {
