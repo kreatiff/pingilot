@@ -6,7 +6,7 @@
 
 use pingilot_core::ServiceId;
 use pingilot_core::workspace;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter as _, Manager as _};
 
 use crate::state::AppState;
@@ -36,6 +36,28 @@ fn position(state: &AppState, id: ServiceId) -> Option<(usize, usize)> {
         .find(|w| w.service_ids.contains(&id))?;
     let index = ws.service_ids.iter().position(|s| *s == id)?;
     Some((index, ws.service_ids.len()))
+}
+
+/// Prefix of the action for "Move to workspace": `ws<workspace id>`.
+const WORKSPACE_ACTION: &str = "ws|";
+
+/// The other workspaces a service can move to, with their menu labels. Empty when
+/// there is only one workspace.
+fn move_targets(state: &AppState, id: ServiceId) -> Vec<(pingilot_core::WorkspaceId, String)> {
+    let config = state.read_config();
+    let current = workspace::workspace_of(&config, id);
+    config
+        .workspaces
+        .iter()
+        .filter(|w| Some(w.id) != current)
+        .map(|w| {
+            let label = match &w.icon {
+                Some(icon) => format!("{icon} {}", w.name),
+                None => w.name.clone(),
+            };
+            (w.id, label.replace('&', "&&"))
+        })
+        .collect()
 }
 
 /// Pops the menu up at the cursor. Must run on the main thread.
@@ -76,12 +98,40 @@ pub fn show(app: &AppHandle, id: ServiceId) -> tauri::Result<()> {
     let remove = MenuItem::with_id(app, item_id(id, "remove"), "Remove...", true, None::<&str>)?;
     let sep_a = PredefinedMenuItem::separator(app)?;
     let sep_b = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(
+    let targets = move_targets(&state, id);
+    let target_items: Vec<MenuItem<tauri::Wry>> = targets
+        .iter()
+        .map(|(ws, label)| {
+            MenuItem::with_id(
+                app,
+                item_id(id, &format!("{WORKSPACE_ACTION}{ws}")),
+                label,
+                true,
+                None::<&str>,
+            )
+        })
+        .collect::<tauri::Result<_>>()?;
+    let target_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = target_items
+        .iter()
+        .map(|i| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+        .collect();
+    let move_to = Submenu::with_items(
         app,
-        &[
-            &reload, &settings, &sep_a, &up, &down, &sep_b, &toggle, &remove,
-        ],
+        "Move to workspace",
+        !target_refs.is_empty(),
+        &target_refs,
     )?;
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
+        vec![&reload, &settings, &sep_a, &up, &down];
+    if !target_refs.is_empty() {
+        items.push(&move_to);
+    }
+    items.extend([
+        &sep_b as &dyn tauri::menu::IsMenuItem<tauri::Wry>,
+        &toggle,
+        &remove,
+    ]);
+    let menu = Menu::with_items(app, &items)?;
     if let Some(window) = app.get_window(crate::app::MAIN_WINDOW) {
         window.popup_menu(&menu)?;
     }
@@ -157,6 +207,24 @@ fn move_by(app: &AppHandle, id: ServiceId, delta: isize) {
     let _ = app.emit("service-updated", id);
 }
 
+/// Moves a service to another workspace; the rail follows it only when it is the one on screen.
+pub fn move_to_workspace(
+    app: &AppHandle,
+    id: ServiceId,
+    ws: pingilot_core::WorkspaceId,
+    index: Option<usize>,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    state
+        .write_config(|config| workspace::move_service(config, id, ws, index))
+        .map_err(|err| err.to_string())?;
+    if state.active() == Some(id) {
+        state.set_active_workspace(ws);
+    }
+    let _ = app.emit("workspaces-changed", ());
+    Ok(())
+}
+
 /// Routes a native menu click. Returns false for ids that are not ours.
 pub fn handle_menu_event(app: &AppHandle, raw: &str) -> bool {
     if let Some((id, item)) = parse_login(raw) {
@@ -179,6 +247,13 @@ pub fn handle_menu_event(app: &AppHandle, raw: &str) -> bool {
         }
         "up" => move_by(app, id, -1),
         "down" => move_by(app, id, 1),
+        other if other.starts_with(WORKSPACE_ACTION) => {
+            if let Ok(ws) = pingilot_core::WorkspaceId::parse_str(&other[WORKSPACE_ACTION.len()..])
+                && let Err(err) = move_to_workspace(app, id, ws, None)
+            {
+                tracing::warn!(%err, "service menu: move to workspace failed");
+            }
+        }
         #[cfg(windows)]
         "reload" => crate::services::manager::runtime::reload_service(app, id),
         #[cfg(windows)]
