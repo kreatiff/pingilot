@@ -88,7 +88,6 @@
   import WorkspaceSettings from './lib/WorkspaceSettings.svelte';
   import {
     accountLabel,
-    accountLetters,
     buildRail,
     focusOrder,
     nextFocus,
@@ -249,13 +248,6 @@
   );
   const recipeNames = $derived(new Map(recipes.map((r) => [r.id, r.name])));
   const railOrder = $derived(focusOrder(railModel));
-  // Same-app disambiguation, per workspace: two Gmail accounts get W and P.
-  const accountLetterMap = $derived(
-    new Map(
-      railModel.folders.flatMap((f) => [...accountLetters(f.services, recipeNames)]),
-    ),
-  );
-  const letterFor = (service: ServiceSummary) => accountLetterMap.get(service.id) ?? null;
   /** The account part of a name ("Work" in "Gmail Work"); nothing when it just repeats the name. */
   function labelFor(service: ServiceSummary): string | undefined {
     const label = accountLabel(service.name, recipeNames.get(service.recipeId));
@@ -1368,7 +1360,6 @@
       {service}
       index={i}
       label={labelFor(service)}
-      letter={letterFor(service)}
       focusKey={railTabStop}
       dragging={dragId === service.id}
       dropBefore={dragId !== null && dragId !== service.id && dropIndex === i && i < dragFrom}

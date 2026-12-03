@@ -29,8 +29,8 @@ The "+" menu is a dialog, not a popover, for the same reason: it follows the exi
 ## Consequences
 
 - Tooltips are plain text: no styled card, no instant switching between tiles.
-- Account letters are derived from names (`rail.ts`); no schema field. A name that does not
-  contain the recipe name falls back to its own first letter, then to 1, 2, ...
+- No same-app account marker on tiles (dropped by the owner); the tooltip still shows the account
+  part of the name.
 - Not built: dropping a service on a collapsed folder, and reordering folders by drag. Workspace
   order is still edited in the workspace settings screen.
 - `openWorkspaceId` is UI state only and follows the active workspace; it is not persisted.

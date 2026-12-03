@@ -10,8 +10,6 @@
     index: number;
     /** Account label shown in the tooltip (the name minus the recipe's own name). */
     label?: string;
-    /** One-letter same-app marker, bottom right. */
-    letter?: string | null;
     focusKey: string | null;
     dragging?: boolean;
     dropBefore?: boolean;
@@ -28,7 +26,6 @@
     service,
     index,
     label,
-    letter = null,
     focusKey,
     dragging = false,
     dropBefore = false,
@@ -134,9 +131,6 @@
         <path d="M6 9a6 6 0 0 1 12 0c0 6 2 7.5 2 7.5H4S6 15 6 9z" /><path d="M4 4l16 16" />
       </svg>
     </span>
-  {/if}
-  {#if letter}
-    <span class="corner br letter" aria-hidden="true">{letter}</span>
   {/if}
 </button>
 
@@ -290,15 +284,6 @@
   .corner.bl {
     bottom: -6px;
     left: -6px;
-  }
-  .corner.br {
-    bottom: -6px;
-    right: -6px;
-    background: var(--text);
-    color: var(--rail-bg);
-    font-size: 10px;
-    font-weight: 700;
-    line-height: 1;
   }
   .corner.danger {
     background: var(--danger);

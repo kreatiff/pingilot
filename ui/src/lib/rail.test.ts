@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ServiceSummary, WorkspaceSummary } from './api';
 import {
-  accountLetters,
   buildRail,
   focusOrder,
   folderAriaLabel,
@@ -63,22 +62,6 @@ describe('rowPosition', () => {
     expect([0, 1, 2].map((i) => rowPosition(i, 3))).toEqual(['top', 'mid', 'bottom']);
     expect(rowPosition(0, 1)).toBe('only');
     expect(rowPosition(1, 2)).toBe('bottom');
-  });
-});
-
-describe('accountLetters', () => {
-  const names = new Map([['gmail', 'Gmail'], ['slack', 'Slack']]);
-  it('letters the accounts of one recipe', () => {
-    const s = [svc('1', 'w', { recipeId: 'gmail', name: 'Gmail Work' }), svc('2', 'w', { recipeId: 'gmail', name: 'Gmail Personal' }), svc('3', 'w', { recipeId: 'slack', name: 'Slack' })];
-    const m = accountLetters(s, names);
-    expect(m.get('1')).toBe('W');
-    expect(m.get('2')).toBe('P');
-    expect(m.has('3')).toBe(false);
-  });
-  it('falls back to numbers on collisions or an empty label', () => {
-    const s = [svc('1', 'w', { recipeId: 'gmail', name: 'Gmail Work' }), svc('2', 'w', { recipeId: 'gmail', name: 'Gmail Web' }), svc('3', 'w', { recipeId: 'gmail', name: 'Gmail' })];
-    const m = accountLetters(s, names);
-    expect([m.get('1'), m.get('2'), m.get('3')]).toEqual(['1', '2', '3']);
   });
 });
 

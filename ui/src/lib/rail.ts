@@ -58,7 +58,7 @@ export function buildRail({ workspaces, services, openWorkspaceId }: RailInput):
   return { flat: workspaces.length <= 1, folders };
 }
 
-// ---- Account letters (two Gmail accounts) ---------------------------------------
+// ---- Account label (tooltips only) ---------------------------------------
 
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -73,36 +73,6 @@ export function accountLabel(name: string, recipeName: string | undefined): stri
     .replace(/^[\s\-–—:|()[\]·.,]+|[\s\-–—:|()[\]·.,]+$/g, '')
     .trim();
   return stripped;
-}
-
-/**
- * Corner letters for services that share a recipe within one workspace. Services with a
- * unique recipe get none. A letter that two services would share becomes 1, 2, … for the
- * colliding group, in list order. Pure function of names; nothing is stored.
- */
-export function accountLetters(
-  services: ServiceSummary[],
-  recipeNames: ReadonlyMap<string, string>,
-): Map<string, string> {
-  const out = new Map<string, string>();
-  const byRecipe = new Map<string, ServiceSummary[]>();
-  for (const s of services) byRecipe.set(s.recipeId, [...(byRecipe.get(s.recipeId) ?? []), s]);
-  for (const group of byRecipe.values()) {
-    if (group.length < 2) continue;
-    const letters = group.map((s) => {
-      const label = accountLabel(s.name, recipeNames.get(s.recipeId));
-      return label.match(/[\p{L}\p{N}]/u)?.[0].toUpperCase() ?? '';
-    });
-    const counts = new Map<string, number>();
-    for (const l of letters) counts.set(l, (counts.get(l) ?? 0) + 1);
-    let next = 1;
-    group.forEach((s, i) => {
-      const l = letters[i];
-      if (l && counts.get(l) === 1) out.set(s.id, l);
-      else out.set(s.id, String(next++));
-    });
-  }
-  return out;
 }
 
 // ---- Tooltip text ------------------------------------------------------------------
