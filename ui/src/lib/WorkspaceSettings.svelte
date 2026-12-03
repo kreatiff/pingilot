@@ -49,6 +49,8 @@
   let image = $state<string | null>(null);
   let color = $state<string | null>(null);
   let mode = $state<AppearanceMode>('initial');
+  // Colour for single-colour icons; null lets the picker choose a readable one.
+  let iconTint = $state<string | null>(null);
   let error = $state<string | null>(null);
   let confirmRemove = $state(false);
   let saving = $state(false);
@@ -378,37 +380,67 @@
             {/each}
           </div>
 
-          <div class="ws-colors" role="group" aria-label="Background colour" data-testid="workspace-colors">
-            <span class="ws-label">Background colour</span>
-            <div class="ws-swatches">
-              <button
-                type="button"
-                class="ws-swatch none"
-                class:selected={color === null}
-                title="Automatic"
-                aria-label="Automatic background colour"
-                onclick={() => (color = null)}
-              ></button>
-              {#each SWATCHES as swatch (swatch)}
+          <div class="ws-colour-row">
+            <div class="ws-colors" role="group" aria-label="Background colour" data-testid="workspace-colors">
+              <span class="ws-label">Background colour</span>
+              <div class="ws-swatches">
                 <button
                   type="button"
-                  class="ws-swatch"
-                  class:selected={color === swatch}
-                  style:background={swatch}
-                  title={swatch}
-                  aria-label={`Background colour ${swatch}`}
-                  onclick={() => (color = swatch)}
+                  class="ws-swatch none"
+                  class:selected={color === null}
+                  title="Automatic"
+                  aria-label="Automatic background colour"
+                  onclick={() => (color = null)}
                 ></button>
-              {/each}
-              <label class="ws-swatch custom" title="Custom background colour">
-                <input
-                  type="color"
-                  aria-label="Custom background colour"
-                  value={color ?? '#3b82f6'}
-                  oninput={(e) => (color = e.currentTarget.value)}
-                />
-              </label>
+                {#each SWATCHES as swatch (swatch)}
+                  <button
+                    type="button"
+                    class="ws-swatch"
+                    class:selected={color === swatch}
+                    style:background={swatch}
+                    title={swatch}
+                    aria-label={`Background colour ${swatch}`}
+                    onclick={() => (color = swatch)}
+                  ></button>
+                {/each}
+                <label class="ws-swatch custom" title="Custom background colour">
+                  <input
+                    type="color"
+                    aria-label="Custom background colour"
+                    value={color ?? '#3b82f6'}
+                    oninput={(e) => (color = e.currentTarget.value)}
+                  />
+                </label>
+              </div>
             </div>
+            {#if mode === 'icon' || mode === 'logo'}
+              <div class="ws-colors" role="group" aria-label="Icon colour" data-testid="workspace-icon-colors">
+                <span class="ws-label">Icon colour</span>
+                <div class="ws-swatches">
+                  <button
+                    type="button"
+                    class="ws-swatch auto"
+                    class:selected={iconTint === null}
+                    title="Automatic"
+                    aria-label="Automatic icon colour"
+                    onclick={() => (iconTint = null)}
+                  >
+                    A
+                  </button>
+                  {#each SWATCHES as swatch (swatch)}
+                    <button
+                      type="button"
+                      class="ws-swatch"
+                      class:selected={iconTint === swatch}
+                      style:background={swatch}
+                      title={swatch}
+                      aria-label={`Icon colour ${swatch}`}
+                      onclick={() => (iconTint = swatch)}
+                    ></button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
           </div>
 
           <div class="ws-mode-panel">
@@ -442,6 +474,8 @@
                 <IconPicker
                   scope={mode === 'icon' ? 'icons' : 'logos'}
                   autofocus={false}
+                  showTint={false}
+                  bind:tint={iconTint}
                   background={color}
                   onpick={(picked) => {
                     image = picked;
@@ -942,6 +976,18 @@
     font-weight: 600;
     box-shadow: 0 0 0 1px var(--border);
   }
+  .ws-colour-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 16px 24px;
+  }
+  .ws-swatch.auto {
+    display: grid;
+    place-items: center;
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 11px;
+  }
   .ws-colors {
     display: flex;
     flex-direction: column;
@@ -950,11 +996,11 @@
   .ws-swatches {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 4px;
   }
   .ws-swatch {
-    width: 26px;
-    height: 26px;
+    width: 22px;
+    height: 22px;
     padding: 0;
     box-sizing: border-box;
     border: 1px solid var(--border-strong);

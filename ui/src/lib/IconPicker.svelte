@@ -23,6 +23,10 @@
     scope?: IconScope;
     /** Focus the search box on mount; turn off when embedded next to other inputs. */
     autofocus?: boolean;
+    /** Icon colour for single-colour icons; `null` picks a readable one automatically. */
+    tint?: string | null;
+    /** Show the icon colour row here; turn off when the parent renders its own. */
+    showTint?: boolean;
     onpick: (image: string) => void | Promise<void>;
   }
 
@@ -33,6 +37,8 @@
     fallbackTint = '#ffffff',
     scope = 'all',
     autofocus = true,
+    tint = $bindable(null),
+    showTint = true,
     onpick,
   }: Props = $props();
 
@@ -42,7 +48,6 @@
   let category = $state('');
   let shown = $state(PAGE);
   // `null` = pick the readable ink for the background.
-  let tint = $state<string | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
 
@@ -82,31 +87,7 @@
 </script>
 
 <div class="picker" data-testid="icon-picker">
-  <!-- svelte-ignore a11y_autofocus -->
-  <input
-    type="search"
-    class="picker-search"
-    placeholder="Search icons, e.g. slack, mail, calendar"
-    aria-label="Search icons"
-    data-testid="icon-search"
-    autocomplete="off"
-    {autofocus}
-    bind:value={query}
-  />
-  {#if categories.length > 0}
-  <select
-    class="picker-category"
-    aria-label="Category"
-    data-testid="icon-category"
-    bind:value={category}
-  >
-    <option value="">All categories</option>
-    {#each categories as cat (cat.name)}
-      <option value={cat.name}>{cat.name} ({cat.count})</option>
-    {/each}
-  </select>
-  {/if}
-  {#if hasMono}
+  {#if showTint && hasMono}
     <div class="picker-tints" role="group" aria-label="Icon colour">
       <span class="picker-label">Icon colour</span>
       <button
@@ -132,6 +113,32 @@
       {/each}
     </div>
   {/if}
+  <div class="picker-bar">
+  <!-- svelte-ignore a11y_autofocus -->
+    <input
+      type="search"
+      class="picker-search"
+      placeholder="Search icons, e.g. slack, mail, calendar"
+      aria-label="Search icons"
+      data-testid="icon-search"
+      autocomplete="off"
+      {autofocus}
+      bind:value={query}
+    />
+    {#if categories.length > 0}
+    <select
+      class="picker-category"
+      aria-label="Category"
+      data-testid="icon-category"
+      bind:value={category}
+    >
+      <option value="">All categories</option>
+      {#each categories as cat (cat.name)}
+        <option value={cat.name}>{cat.name} ({cat.count})</option>
+      {/each}
+    </select>
+    {/if}
+  </div>
   {#if loadError}
     <p class="picker-note error" role="alert">The icon library did not load ({loadError}).</p>
   {:else if !icons}
@@ -179,7 +186,13 @@
     gap: 8px;
     min-width: 0;
   }
+  .picker-bar {
+    display: flex;
+    gap: 8px;
+  }
   .picker-search {
+    flex: 1;
+    min-width: 0;
     padding: 6px 8px;
     border: 1px solid var(--border);
     border-radius: 7px;
@@ -188,6 +201,8 @@
     font: inherit;
   }
   .picker-category {
+    flex: none;
+    width: 200px;
     padding: 5px 8px;
     border: 1px solid var(--border);
     border-radius: 7px;
