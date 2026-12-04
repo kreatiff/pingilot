@@ -18,14 +18,11 @@
     type ServiceDraft,
     type ServiceMarkMode,
     appearanceIsDefault,
-    appearanceLabel,
     changedGroups,
     draftFrom,
     formatPermissionKind,
     initialMarkMode,
-    notificationsLabel,
     resourcePolicy,
-    sleepLabel,
   } from './serviceSettings';
 
   type TabId = 'general' | 'notifications' | 'sleep' | 'appearance' | 'permissions';
@@ -330,13 +327,6 @@
       permissions: `What ${displayName} may use on this computer.`,
     }[activeTab],
   );
-  const summary = $derived<Record<TabId, string>>({
-    general: add ? addWorkspaceLabel : editWorkspaceLabel,
-    notifications: notificationsLabel(draft.notifications),
-    sleep: sleepLabel(draft),
-    appearance: appearanceLabel(draft.appearance),
-    permissions: add ? 'Ask' : String(permissionCount),
-  });
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions, a11y_no_noninteractive_element_interactions -->
@@ -398,7 +388,6 @@
             {/if}
           </svg>
           <span class="ss-tab-label">{t.label}</span>
-          <span class="ss-tab-sum">{summary[t.id]}</span>
         </button>
       {/each}
     </div>
@@ -1038,10 +1027,6 @@
   .ss-tab-label {
     flex: 1;
     font-weight: 600;
-  }
-  .ss-tab-sum {
-    font-size: 12px;
-    color: var(--muted);
   }
   .ss-foot {
     margin: auto 6px 0;
