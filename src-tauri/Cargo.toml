@@ -23,7 +23,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
-tauri-plugin-updater = "2"
+# default-features off drops the legacy Tauri v1 .zip bundle support (and its vulnerable zip 4.x); NSIS updates ship as plain .exe
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }
 tauri-plugin-window-state = "2"
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system"] }
 serde.workspace = true
