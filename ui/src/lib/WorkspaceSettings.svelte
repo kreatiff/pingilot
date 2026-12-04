@@ -4,6 +4,7 @@
     addWorkspace,
     listAllServices,
     moveServiceToWorkspace,
+    removeService,
     removeWorkspace,
     reorderWorkspace,
     updateWorkspace,
@@ -53,6 +54,10 @@
   let iconTint = $state<string | null>(null);
   let error = $state<string | null>(null);
   let confirmRemove = $state(false);
+  // What to do with the services of the workspace being deleted.
+  let removeMode = $state<'move' | 'delete'>('move');
+  let moveTarget = $state('');
+  let removing = $state(false);
   let saving = $state(false);
   // The action waiting on the "Discard changes?" answer, if any.
   let pending = $state<(() => void) | null>(null);
@@ -145,17 +150,29 @@
   async function remove() {
     if (!saved) return;
     if (saved.serviceCount > 0 && !confirmRemove) {
+      removeMode = 'move';
+      moveTarget = receiver?.id ?? '';
       confirmRemove = true;
       return;
     }
     error = null;
+    removing = true;
     try {
+      // Empty the workspace first, so deleting it never takes services along unasked.
+      for (const service of members) {
+        if (removeMode === 'delete') await removeService(service.id);
+        else await moveServiceToWorkspace(service.id, moveTarget);
+      }
       await removeWorkspace(saved.id);
       confirmRemove = false;
       await onchanged();
       await loadServices();
     } catch (err) {
       error = String(err);
+      await onchanged();
+      await loadServices();
+    } finally {
+      removing = false;
     }
   }
 
@@ -535,14 +552,40 @@
 
           <section class="ws-card danger" aria-labelledby="ws-delete">
             <h3 id="ws-delete" class="ws-card-title">Delete workspace</h3>
-            {#if confirmRemove && receiver}
-              <p class="ws-warn">
-                Its {saved.serviceCount === 1 ? '1 service' : `${saved.serviceCount} services`} will
-                move to "{receiver.name}".
-              </p>
+            {#if confirmRemove}
+              {@const count = saved.serviceCount === 1 ? '1 service' : `${saved.serviceCount} services`}
+              <p class="ws-help">This workspace has {count}. What should happen to them?</p>
+              <div class="ws-choices" role="radiogroup" aria-label="What to do with its services">
+                <label class="ws-choice">
+                  <input type="radio" name="ws-remove-mode" value="move" bind:group={removeMode} />
+                  <span>Move them to</span>
+                  <select
+                    class="ws-select"
+                    aria-label="Workspace to move the services to"
+                    data-testid="workspace-remove-target"
+                    disabled={removeMode !== 'move'}
+                    bind:value={moveTarget}
+                  >
+                    {#each otherWorkspaces as other (other.id)}
+                      <option value={other.id}>{other.name}</option>
+                    {/each}
+                  </select>
+                </label>
+                <label class="ws-choice">
+                  <input type="radio" name="ws-remove-mode" value="delete" bind:group={removeMode} />
+                  <span>Delete them too</span>
+                </label>
+              </div>
+              {#if removeMode === 'delete'}
+                <p class="ws-warn" data-testid="workspace-remove-warning">
+                  {count === '1 service' ? 'That service' : 'Those services'} will be removed from
+                  Pingilot and cannot be brought back.
+                </p>
+              {/if}
             {:else}
               <p class="ws-help">
-                Its services are kept: they move to a neighbouring workspace.
+                If it has services, you choose whether to move them to another workspace or delete
+                them too.
               </p>
             {/if}
             <div class="ws-danger-row">
@@ -550,10 +593,14 @@
                 type="button"
                 class="ws-danger"
                 data-testid="workspace-remove"
-                disabled={workspaces.length < 2}
+                disabled={workspaces.length < 2 || removing || (confirmRemove && removeMode === 'move' && !moveTarget)}
                 onclick={remove}
               >
-                {confirmRemove ? 'Confirm delete' : 'Delete workspace'}
+                {#if confirmRemove}
+                  {removeMode === 'delete' ? 'Delete workspace and services' : 'Move services and delete'}
+                {:else}
+                  Delete workspace
+                {/if}
               </button>
               {#if confirmRemove}
                 <button type="button" class="ws-ghost" onclick={() => (confirmRemove = false)}>
@@ -1165,6 +1212,17 @@
     margin: 0;
     font-size: 13px;
     color: var(--danger);
+  }
+  .ws-choices {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .ws-choice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
   }
 
   /* Footer */
