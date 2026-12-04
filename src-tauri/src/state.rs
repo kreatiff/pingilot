@@ -209,10 +209,7 @@ impl AppState {
     pub fn move_config_to(&self, new_path: &Path, replace_existing: bool) -> Result<(), String> {
         if new_path.exists() {
             if !replace_existing {
-                return Err(format!(
-                    "{} already exists; choose another name or import it instead",
-                    new_path.display()
-                ));
+                return Err(format!("{} already exists", new_path.display()));
             }
             let secs = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)

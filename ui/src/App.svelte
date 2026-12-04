@@ -46,6 +46,9 @@
     cancelImport,
     applyImport,
     chooseConfigLocation,
+    inspectConfigTarget,
+    type ConfigConflict,
+    type ConfigTarget,
     chooseDownloadFolder,
     quitApp,
     setConfigLocation,
@@ -966,24 +969,50 @@
     }
   }
 
-  async function onMoveConfig() {
+  /** A new location that already holds a file: waits here until the user says what to do. */
+  let moveConflict = $state<{ path: string | null; target: ConfigTarget } | null>(null);
+
+  async function moveConfigTo(path: string | null) {
     configNote = null;
+    moveConflict = null;
+    try {
+      const target = await inspectConfigTarget(path);
+      if (target.exists) {
+        moveConflict = { path, target };
+        return;
+      }
+      configLocation = await setConfigLocation(path);
+      configNote = path
+        ? `The config now lives in ${configLocation.path}. The old file was left where it was.`
+        : 'The config is back in the default location.';
+    } catch (err) {
+      configNote = String(err);
+    }
+  }
+
+  async function onMoveConfig() {
     try {
       const path = await chooseConfigLocation();
-      if (!path) return;
-      configLocation = await setConfigLocation(path);
-      configNote = `The config now lives in ${configLocation.path}. The old file was left where it was.`;
+      if (path) await moveConfigTo(path);
     } catch (err) {
       configNote = String(err);
     }
   }
 
   async function onResetConfigLocation() {
-    configNote = null;
+    await moveConfigTo(null);
+  }
+
+  async function resolveMoveConflict(choice: ConfigConflict) {
+    if (!moveConflict) return;
+    const { path } = moveConflict;
     try {
-      configLocation = await setConfigLocation(null);
-      configNote = 'The config is back in the default location.';
+      // `use_existing` restarts the app, so this only returns for `replace_with_current`.
+      configLocation = await setConfigLocation(path, choice);
+      moveConflict = null;
+      configNote = `The config now lives in ${configLocation.path}. The file that was there was kept as config.old-<time>.json next to it.`;
     } catch (err) {
+      moveConflict = null;
       configNote = String(err);
     }
   }
@@ -1783,6 +1812,42 @@
         <button type="button" class="gs-ghost" onclick={onResetConfigLocation}>Use default location</button>
       {/if}
     </div>
+    {#if moveConflict}
+      <div class="gs-conflict" data-testid="move-conflict">
+        <p class="gs-help">
+          A file already exists at <span class="gs-meta-path">{moveConflict.path ?? configLocation?.defaultPath ?? 'the default location'}</span>{#if moveConflict.target.services !== null}
+            with {moveConflict.target.services}
+            {moveConflict.target.services === 1 ? 'service' : 'services'}{/if}.
+        </p>
+        {#if moveConflict.target.problem}
+          <p class="gs-error">Pingilot cannot switch to it: {moveConflict.target.problem}.</p>
+        {/if}
+        <div class="gs-actions">
+          <button
+            type="button"
+            class="gs-ghost"
+            data-testid="move-use-existing"
+            disabled={moveConflict.target.problem !== null}
+            onclick={() => resolveMoveConflict('use_existing')}
+          >
+            Use that file (restarts)
+          </button>
+          <button
+            type="button"
+            class="gs-ghost"
+            data-testid="move-replace"
+            onclick={() => resolveMoveConflict('replace_with_current')}
+          >
+            Replace it with my current config
+          </button>
+          <button type="button" class="gs-ghost" onclick={() => (moveConflict = null)}>Cancel</button>
+        </div>
+        <p class="gs-help">
+          Using it switches to its services and settings; your current config stays where it is as a
+          backup. Replacing keeps the old file as config.old-&lt;time&gt;.json.
+        </p>
+      </div>
+    {/if}
     <label class="gs-row">
       <span class="gs-row-text">
         <span class="gs-row-title">Include this computer's own settings</span>

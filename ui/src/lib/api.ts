@@ -678,9 +678,31 @@ export async function quitApp(): Promise<void> {
   await invoke('quit_app');
 }
 
-/** Move the config file; a null path goes back to the default location. */
-export async function setConfigLocation(path: string | null): Promise<ConfigLocation> {
-  return invoke<ConfigLocation>('set_config_location', { path });
+/** What to do when the chosen location already holds a file. */
+export type ConfigConflict = 'use_existing' | 'replace_with_current';
+
+/** What is at a candidate config location (a null path is the default one). */
+export interface ConfigTarget {
+  exists: boolean;
+  /** Services in the existing file, when it is a usable config. */
+  services: number | null;
+  /** Why the existing file cannot be switched to (it can still be replaced). */
+  problem: string | null;
+}
+
+export async function inspectConfigTarget(path: string | null): Promise<ConfigTarget> {
+  return invoke<ConfigTarget>('inspect_config_target', { path });
+}
+
+/**
+ * Move the config file; a null path goes back to the default location. A file already there is
+ * left alone unless `conflict` says what to do. `use_existing` restarts the app.
+ */
+export async function setConfigLocation(
+  path: string | null,
+  conflict: ConfigConflict | null = null,
+): Promise<ConfigLocation> {
+  return invoke<ConfigLocation>('set_config_location', { path, conflict });
 }
 
 export async function onConfigChangedOnDisk(handler: () => void): Promise<UnlistenFn> {

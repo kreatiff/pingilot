@@ -102,6 +102,7 @@ pub fn run() {
             portability::choose_config_location,
             portability::choose_download_folder,
             portability::set_config_location,
+            portability::inspect_config_target,
             ui_api::reorder_service,
             ui_api::remove_service,
             updater::get_pending_update,
