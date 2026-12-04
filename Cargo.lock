@@ -2689,7 +2689,7 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "pingilot"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ab_glyph",
  "jiff",
@@ -2717,7 +2717,7 @@ dependencies = [
 
 [[package]]
 name = "pingilot-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "psl",
  "serde",
@@ -2731,7 +2731,7 @@ dependencies = [
 
 [[package]]
 name = "pingilot-win"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "pingilot-core",
  "thiserror 2.0.21",
@@ -5704,7 +5704,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xtask"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "pingilot-core",
  "serde_json",
