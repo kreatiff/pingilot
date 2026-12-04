@@ -133,10 +133,6 @@
   flex: 1;
   font-weight: 600;
 }
-.gs-tab-sum {
-  font-size: 12px;
-  color: var(--muted);
-}
 .gs-foot {
   margin: auto 6px 0;
   font-size: 12px;

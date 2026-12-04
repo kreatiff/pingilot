@@ -91,18 +91,6 @@
     () => {},
   );
 
-  const THEME_LABEL = { system: 'Match Windows', light: 'Light', dark: 'Dark' } as const;
-  const summary = $derived<Record<SettingsTabId, string>>({
-    general: THEME_LABEL[draft.theme],
-    links: draft.link_rules.length ? `${draft.link_rules.length} rules` : 'Default',
-    notifications: draft.badge_style === 'count' ? 'Number' : 'Dot',
-    passwords: draft.onepassword.enabled ? 'On' : 'Off',
-    performance: draft.sleep_enabled ? 'Sleep on' : 'Sleep off',
-    diagnostics: '',
-    recipes: String(recipes.length),
-    about: version ?? '',
-  });
-
   function discard() {
     draft = structuredClone($state.snapshot(saved)) as AppSettings;
     error = null;
@@ -252,7 +240,6 @@
             {/if}
           </svg>
           <span class="gs-tab-label">{t.label}</span>
-          <span class="gs-tab-sum">{summary[t.id]}</span>
         </button>
       {/each}
     </div>
