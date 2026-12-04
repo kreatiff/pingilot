@@ -43,7 +43,7 @@
   const hex = $derived(ws.color ?? workspaceColorHex(ws.id));
   const tints = $derived(workspaceTints(hex, dark));
   const vars = $derived(
-    `--f:${tints.fill};--fs:${tints.fillStrong};--e:${tints.edge};--tint:${tints.tint};--ws:${hex}`,
+    `--tint:${tints.tint};--ws:${hex}`,
   );
   const rows = $derived(folder.services.length + 2);
 
@@ -144,6 +144,20 @@
 {/if}
 
 <style>
+  /* A neutral, slightly darker inset behind the services; the workspace colour stays on its glyph. */
+  .folder,
+  .closed {
+    --f: rgba(0, 0, 0, 0.28);
+    --fs: rgba(0, 0, 0, 0.28);
+    --e: var(--border);
+  }
+  @media (prefers-color-scheme: light) {
+    .folder,
+    .closed {
+      --f: rgba(28, 35, 51, 0.07);
+      --fs: rgba(28, 35, 51, 0.07);
+    }
+  }
   .folder {
     width: 56px;
     margin: 0 4px;
