@@ -1340,6 +1340,19 @@
       <button
         class="rail-btn"
         type="button"
+        data-testid="manage-workspaces-btn"
+        title="Manage workspaces"
+        aria-label="Manage workspaces"
+        onclick={() => openWorkspaceEditor(chipWorkspace?.id ?? 'new')}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 3l9 5-9 5-9-5 9-5z" />
+          <path d="M3 13l9 5 9-5" />
+        </svg>
+      </button>
+      <button
+        class="rail-btn"
+        type="button"
         data-testid="app-settings-btn"
         title="Settings"
         aria-label="Settings"
