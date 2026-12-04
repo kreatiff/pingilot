@@ -87,15 +87,15 @@ describe('tooltips', () => {
 describe('focus', () => {
   it('orders headers, services and collapsed tiles', () => {
     const m = buildRail({ workspaces: two, services: all, openWorkspaceId: 'home' });
-    expect(focusOrder(m)).toEqual(['h:home', 's:a', 's:b', 't:work']);
+    expect(focusOrder(m)).toEqual(['h:home', 's:a', 's:b', 'a:home', 't:work']);
   });
-  it('offers the add button of an empty open folder', () => {
+  it('ends an open folder with its add tile', () => {
     const m = buildRail({ workspaces: two, services: [], openWorkspaceId: 'home' });
     expect(focusOrder(m)).toEqual(['h:home', 'a:home', 't:work']);
   });
   it('lists only services when flat', () => {
     const m = buildRail({ workspaces: [ws('x', { isActive: true })], services: [svc('a', 'x')], openWorkspaceId: null });
-    expect(focusOrder(m)).toEqual(['s:a']);
+    expect(focusOrder(m)).toEqual(['s:a', 'a:x']);
   });
   it('moves and clamps', () => {
     const o = ['h:home', 's:a', 't:work'];

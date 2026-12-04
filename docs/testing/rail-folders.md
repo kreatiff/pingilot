@@ -13,8 +13,9 @@ Run `pnpm tauri dev` on Windows with at least three workspaces, one empty, one w
 - [ ] 100%, 125% and 150% DPI: nothing misaligned, service page still starts at the rail edge.
 - [ ] 800x600 with a seven-service folder open: the middle scrolls, edges fade, nothing clipped.
 - [ ] Single workspace: plain list, no container or header.
-- [ ] Empty workspace: header and a dashed "+" tile that opens Add service.
-- [ ] The "+" button's menu: Add service (current workspace), New workspace, Manage workspaces.
+- [ ] Every open folder ends with a dashed "+" tile that opens Add service for that workspace;
+      an empty workspace shows only the header and that tile; the plain single-workspace list has it too.
+- [ ] The footer's Manage workspaces button opens the workspace settings screen.
 - [ ] Keyboard: Tab enters the rail once; Up/Down/Home/End move; Enter/Space activate; Ctrl+1..9,
       Ctrl+Alt+1..9 (also opens the folder), Ctrl+Shift+K still work.
 - [ ] Dragging a service reorders it inside the open folder.

@@ -12,7 +12,7 @@ branch's work-in-progress. Decision: `docs/decisions/0005-rail-workspace-folders
 - **Tooltips:** the overlay investigation found no existing hover-overlay mechanism. Modals hide the
   whole service `HWND`, which flickers on hover. Owner chose native `title` tooltips, so there is no
   `RailTooltip.svelte`, no 300 ms delay and no styled card.
-- The "+" menu is a modal dialog (service area hidden), not a popover.
+- No rail-wide "+" menu: a dashed "+" tile ends each open folder instead.
 - Single-workspace case (the owner's addition): plain list, no folder chrome.
 - No UI-state persistence exists, so `openWorkspaceId` is not persisted.
 

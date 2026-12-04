@@ -126,15 +126,13 @@ export function folderAriaLabel(folder: RailFolder): string {
 
 // ---- Keyboard focus -------------------------------------------------------------------
 
-/** Roving-focus keys in visual order: `h:<ws>` header, `t:<ws>` collapsed tile, `s:<id>` service, `a:<ws>` empty-folder add. */
+/** Roving-focus keys in visual order: `h:<ws>` header, `t:<ws>` collapsed tile, `s:<id>` service, `a:<ws>` the add tile at the bottom of an open folder. */
 export function focusOrder(model: RailModel): string[] {
   const keys: string[] = [];
   for (const f of model.folders) {
-    if (model.flat) keys.push(...f.services.map((s) => `s:${s.id}`));
+    if (model.flat) keys.push(...f.services.map((s) => `s:${s.id}`), `a:${f.workspace.id}`);
     else if (f.open) {
-      keys.push(`h:${f.workspace.id}`);
-      if (f.services.length === 0) keys.push(`a:${f.workspace.id}`);
-      else keys.push(...f.services.map((s) => `s:${s.id}`));
+      keys.push(`h:${f.workspace.id}`, ...f.services.map((s) => `s:${s.id}`), `a:${f.workspace.id}`);
     }
     else keys.push(`t:${f.workspace.id}`);
   }

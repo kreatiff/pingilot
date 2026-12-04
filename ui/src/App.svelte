@@ -102,8 +102,6 @@
   // The one workspace folder open in the rail (null: all collapsed). Follows the active workspace.
   let openWorkspaceId = $state<string | null>(null);
   let lastActiveWorkspaceId: string | null = null;
-  // The small menu behind the rail's "+": add service, new workspace, manage workspaces.
-  let showAddMenu = $state(false);
   // Roving focus inside the rail: the one tile that is a tab stop.
   let railFocusKey = $state<string | null>(null);
   // The workspace settings screen: a workspace id, 'new', or null when closed.
@@ -280,7 +278,7 @@
     switcherIndex = 0;
   }
 
-  type Screen = 'addForm' | 'addMenu' | 'settings' | 'switcher' | 'workspaceEdit' | 'serviceSettings';
+  type Screen = 'addForm' | 'settings' | 'switcher' | 'workspaceEdit' | 'serviceSettings';
 
   /** Close every screen except `keep`, so only one is ever open. */
   function closeOverlays(keep: Screen | null = null) {
@@ -288,13 +286,11 @@
       showAddForm = false;
       addError = null;
     }
-    if (keep !== 'addMenu') showAddMenu = false;
     if (keep !== 'settings') showSettings = false;
     if (keep !== 'switcher') showSwitcher = false;
     if (keep !== 'serviceSettings') settingsService = null;
     if (keep !== 'workspaceEdit') workspaceEditId = null;
     removeTarget = null;
-    showAddMenu = false;
     modalError = null;
   }
 
@@ -324,21 +320,6 @@
   }
 
   // ---- Workspaces ------------------------------------------------------------
-  async function toggleAddMenu(open: boolean) {
-    if (!open) {
-      showAddMenu = false;
-      await syncModalState();
-      return;
-    }
-    afterEditors(() => {
-      void (async () => {
-        closeOverlays('addMenu');
-        showAddMenu = true;
-        await syncModalState();
-      })();
-    });
-  }
-
   async function openWorkspaceEditor(id: string | null) {
     if (id === null) {
       workspaceEditId = null;
@@ -428,7 +409,6 @@
   async function syncModalState() {
     const want =
       showAddForm ||
-      showAddMenu ||
       settingsService !== null ||
       permissionPrompts.length > 0 ||
       unresponsiveService !== null ||
@@ -583,8 +563,7 @@
       const close = () => void closeServiceSettings();
       if (serviceSettingsRef) serviceSettingsRef.guarded(close);
       else close();
-    } else if (showAddMenu) void toggleAddMenu(false);
-    else if (showSwitcher) void toggleSwitcher(false);
+    } else if (showSwitcher) void toggleSwitcher(false);
     else if (showSettings) void toggleSettings(false);
     else if (showAddForm) {
       if (selectedRecipe !== null) selectedRecipe = null;
@@ -900,20 +879,6 @@
     observer.observe(servicesEl);
     return () => observer.disconnect();
   });
-
-  /** The "+" menu's "Add service": into the workspace on screen. */
-  async function onMenuAddService() {
-    showAddMenu = false;
-    await openAddForm();
-  }
-  async function onMenuNewWorkspace() {
-    showAddMenu = false;
-    await openWorkspaceEditor('new');
-  }
-  async function onMenuManageWorkspaces() {
-    showAddMenu = false;
-    await openWorkspaceEditor(chipWorkspace?.id ?? 'new');
-  }
 
   async function toggleAddForm(open: boolean) {
     if (!open) {
@@ -1294,6 +1259,18 @@
             {#each folder.services as service, i (service.id)}
               {@render serviceTile(service, i)}
             {/each}
+            <button
+              type="button"
+              class="flat-add"
+              data-rail-key={`a:${folder.workspace.id}`}
+              data-testid="folder-add"
+              tabindex={railTabStop === `a:${folder.workspace.id}` ? 0 : -1}
+              title="Add service"
+              aria-label="Add service"
+              onclick={() => toggleAddForm(true)}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            </button>
           </div>
         {:else}
           <RailFolder
@@ -1309,18 +1286,6 @@
     </div>
     <div class="rail-divider" aria-hidden="true"></div>
     <div class="rail-footer">
-      <button
-        class="rail-btn add"
-        type="button"
-        data-testid="rail-add"
-        title="Add"
-        aria-label="Add service or workspace"
-        aria-haspopup="dialog"
-        aria-expanded={showAddMenu}
-        onclick={() => toggleAddMenu(!showAddMenu)}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-      </button>
       <button
         class="rail-btn"
         class:dnd-active={dnd.enabled}
@@ -1615,27 +1580,6 @@
       {#if importError}
         <p class="error">{importError}</p>
       {/if}
-      </div>
-    </div>
-  {:else if showAddMenu}
-    <div class="add-dialog add-menu" role="dialog" aria-label="Add" data-testid="add-menu">
-      <div class="dialog-header">
-        <h2>Add</h2>
-        <button type="button" class="ghost" onclick={() => toggleAddMenu(false)}>Cancel</button>
-      </div>
-      <div class="menu-list">
-        <button type="button" data-testid="menu-add-service" use:focusOnMount onclick={onMenuAddService}>
-          Add service
-          {#if chipWorkspace && workspaces.length > 1}
-            <span class="menu-hint">to {chipWorkspace.name}</span>
-          {/if}
-        </button>
-        <button type="button" data-testid="menu-new-workspace" onclick={onMenuNewWorkspace}>
-          New workspace
-        </button>
-        <button type="button" data-testid="menu-manage-workspaces" onclick={onMenuManageWorkspaces}>
-          Manage workspaces
-        </button>
       </div>
     </div>
   {:else if pickerBar}
@@ -2515,6 +2459,34 @@
     align-items: center;
     gap: 5px;
   }
+  .flat-add {
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border-radius: 13px;
+    border: 1px dashed var(--border-strong);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .flat-add:hover {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+  .flat-add svg {
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+  }
+  .flat-add:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   .switcher-workspace {
     margin-left: auto;
     padding-right: 8px;
@@ -2568,32 +2540,6 @@
     background: var(--accent-soft);
     color: var(--accent-strong);
   }
-  .rail-btn.add {
-    border: 1px dashed var(--border-strong);
-  }
-  .rail-btn.add:hover,
-  .rail-btn.add[aria-expanded='true'] {
-    border-color: var(--accent);
-    color: var(--accent-strong);
-    background: var(--accent-soft);
-  }
-  .add-menu .menu-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .add-menu .menu-list button {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    text-align: left;
-  }
-  .menu-hint {
-    font-size: 12px;
-    font-weight: 400;
-    color: var(--muted);
-  }
-
   /* Keyboard focus is always visible; mouse clicks don't draw a ring. */
   .rail-btn:focus-visible,
   .catalog-item:focus-visible,

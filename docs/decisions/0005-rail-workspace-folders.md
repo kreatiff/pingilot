@@ -23,8 +23,9 @@ topmost popup, so it shows over the service `HWND`. A custom card would need eit
 `SetWindowRgn` clip of the service `HWND`, a separate popup window, or a shifted service area.
 Each means new Win32 work; the owner chose the native tooltip instead.
 
-The "+" menu is a dialog, not a popover, for the same reason: it follows the existing modal path
-(the service area hides while it is open).
+Adding a service is a dashed "+" tile at the bottom of the open folder (and of the plain list);
+there is no rail-wide "+" menu. Managing and creating workspaces goes through the footer's Manage
+workspaces button.
 
 ## Consequences
 

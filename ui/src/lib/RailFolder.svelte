@@ -45,7 +45,7 @@
   const vars = $derived(
     `--f:${tints.fill};--fs:${tints.fillStrong};--e:${tints.edge};--tint:${tints.tint};--ws:${hex}`,
   );
-  const rows = $derived(1 + Math.max(1, folder.services.length));
+  const rows = $derived(folder.services.length + 2);
 
   function svgDataUrl(svg: string): string {
     return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
@@ -88,21 +88,21 @@
     </div>
     {#each folder.services as service, i (service.id)}
       <div class="row {rowPosition(i + 1, rows)}">{@render tile(service, i)}</div>
-    {:else}
-      <div class="row bottom">
-        <button
-          type="button"
-          class="empty-add"
-          data-rail-key={`a:${ws.id}`}
-          tabindex={focusKey === `a:${ws.id}` ? 0 : -1}
-          title="Add service"
-          aria-label={`Add service to ${ws.name}`}
-          onclick={onadd}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-        </button>
-      </div>
     {/each}
+    <div class="row bottom">
+      <button
+        type="button"
+        class="add-tile"
+        data-rail-key={`a:${ws.id}`}
+        data-testid="folder-add"
+        tabindex={focusKey === `a:${ws.id}` ? 0 : -1}
+        title="Add service"
+        aria-label={`Add service to ${ws.name}`}
+        onclick={onadd}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+      </button>
+    </div>
   </div>
 {:else}
   <div class="closed" style={vars} transition:slide={slideOpts()}>
@@ -201,7 +201,7 @@
     /* The tint gives the glyph a 3:1 edge against the folder fill. */
     box-shadow: 0 0 0 1px var(--tint);
   }
-  .empty-add {
+  .add-tile {
     width: 44px;
     height: 44px;
     display: grid;
@@ -213,11 +213,11 @@
     color: var(--muted);
     cursor: pointer;
   }
-  .empty-add:hover {
+  .add-tile:hover {
     color: var(--text);
     border-color: var(--accent);
   }
-  .empty-add svg {
+  .add-tile svg {
     width: 20px;
     height: 20px;
     fill: none;
@@ -227,7 +227,7 @@
   }
   .header:focus-visible,
   .tile:focus-visible,
-  .empty-add:focus-visible {
+  .add-tile:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
