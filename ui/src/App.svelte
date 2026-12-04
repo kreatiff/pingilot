@@ -1280,6 +1280,7 @@
             ontoggle={onCollapseFolder}
             onexpand={() => onExpandFolder(folder.workspace.id)}
             onadd={() => toggleAddForm(true)}
+            onsettings={() => openWorkspaceEditor(folder.workspace.id)}
           />
         {/if}
       {/each}

@@ -16,6 +16,7 @@ Run `pnpm tauri dev` on Windows with at least three workspaces, one empty, one w
 - [ ] Every open folder ends with a dashed "+" tile that opens Add service for that workspace;
       an empty workspace shows only the header and that tile; the plain single-workspace list has it too.
 - [ ] The footer's Manage workspaces button opens the workspace settings screen.
+- [ ] Right-clicking a workspace header or collapsed tile opens that workspace in the settings screen.
 - [ ] Keyboard: Tab enters the rail once; Up/Down/Home/End move; Enter/Space activate; Ctrl+1..9,
       Ctrl+Alt+1..9 (also opens the folder), Ctrl+Shift+K still work.
 - [ ] Dragging a service reorders it inside the open folder.

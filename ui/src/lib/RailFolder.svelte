@@ -19,9 +19,11 @@
     ontoggle: () => void;
     onexpand: () => void;
     onadd: () => void;
+    /** Right-click on the header or collapsed tile: open this workspace's settings. */
+    onsettings: () => void;
   }
 
-  let { folder, focusKey, tile, ontoggle, onexpand, onadd }: Props = $props();
+  let { folder, focusKey, tile, ontoggle, onexpand, onadd, onsettings }: Props = $props();
 
   let dark = $state(
     typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)').matches : true,
@@ -46,6 +48,11 @@
     `--tint:${tints.tint};--ws:${hex}`,
   );
   const rows = $derived(folder.services.length + 2);
+
+  function onContext(event: MouseEvent) {
+    event.preventDefault();
+    onsettings();
+  }
 
   function svgDataUrl(svg: string): string {
     return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
@@ -82,6 +89,7 @@
         aria-label={folderAriaLabel(folder)}
         aria-expanded="true"
         onclick={ontoggle}
+        oncontextmenu={onContext}
       >
         {@render glyph()}
       </button>
@@ -117,6 +125,7 @@
       aria-label={folderAriaLabel(folder)}
       aria-expanded="false"
       onclick={onexpand}
+      oncontextmenu={onContext}
     >
       <span class="grid" aria-hidden="true">
         {#each folder.previews as s, n (n)}
