@@ -685,7 +685,7 @@ The Svelte UI webview fills the whole window and sits under the service webviews
 
 | Dialog | Contents |
 | --- | --- |
-| Add service | Searchable recipe grid, then a form: name, team id with prefix and suffix, custom URL, workspace, notifications on or off |
+| Add service | Two full-area screens (no dialog). Step 1: a searchable, category-filtered grid of recipes with an "N added" count and a Custom website card. Step 2 reuses the service settings screen: General (name, team id with prefix and suffix, custom URL, workspace, new workspace), Notifications, Sleep, Appearance, Permissions (informational), with Cancel and Add service in the footer. The service is created first, then the changed settings are applied to it. The Workspace field defaults to the workspace whose "+" opened the screen. Categories come from a UI-side table (`catalog.ts`), not the recipe. |
 | Service settings | Notifications, Sleep, Appearance and Permissions tabs with a Save / Discard footer (no autosave), plus stored permission decisions with Reset; see `docs/plans/service-settings-redesign.md` |
 | Settings: General | Start minimized, close to tray, autostart, theme, global hotkey, show in taskbar, always on top, service name in the window title, ask before quitting, download folder and what to do when a download finishes, config export and import |
 | Settings: Links | Default pop-up and link handling, link rules (pattern to service) |

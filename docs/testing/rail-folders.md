@@ -21,3 +21,14 @@ Run `pnpm tauri dev` on Windows with at least three workspaces, one empty, one w
       Ctrl+Alt+1..9 (also opens the folder), Ctrl+Shift+K still work.
 - [ ] Dragging a service reorders it inside the open folder.
 - [ ] Toast click into another workspace opens that folder.
+
+## Add service screens
+
+- [ ] The "+" tile of a folder opens a full-area catalog (no dialog); search, the category filter and
+      "N added" counts work; Esc and Cancel close it.
+- [ ] Picking a service opens step 2 with General, Notifications, Sleep, Appearance, Permissions; "All
+      services" goes back; the Workspace field defaults to the folder whose "+" you used.
+- [ ] Add service creates it and shows it; changed Notifications / Sleep / Appearance settings stick
+      (open the service's settings to confirm).
+- [ ] Team ID services (Slack) and Custom website ask for the missing fields with an inline message.
+- [ ] "+ New workspace..." creates the workspace first.

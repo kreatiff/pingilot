@@ -7,6 +7,7 @@
     updateServiceNotifications,
     updateServiceResources,
     type ServiceSettings,
+    type WorkspaceSummary,
   } from './api';
   import { SWATCHES, fileToIconDataUrl, inkFor } from './appearance';
   import IconPicker from './IconPicker.svelte';
@@ -25,12 +26,40 @@
     sleepLabel,
   } from './serviceSettings';
 
-  type TabId = 'notifications' | 'sleep' | 'appearance' | 'permissions';
+  type TabId = 'general' | 'notifications' | 'sleep' | 'appearance' | 'permissions';
+
+  /** Add-service mode: the same screen, but Add service creates the service first. */
+  export interface AddMode {
+    recipeName: string;
+    custom: boolean;
+    hasTeamId: boolean;
+    urlInputPrefix: string | null;
+    urlInputSuffix: string | null;
+    hasCustomUrl: boolean;
+    workspaces: WorkspaceSummary[];
+    workspaceId: string;
+    /** How many services of this recipe already exist, for the "tell them apart" hint. */
+    existingCount: number;
+    /** Create the service (and a new workspace when asked); resolves with its id. */
+    oncreate: (input: {
+      name: string;
+      teamId: string | null;
+      customUrl: string | null;
+      workspaceId: string;
+      newWorkspaceName: string;
+      notificationsEnabled: boolean;
+    }) => Promise<string>;
+    /** Back to the catalog. */
+    onback: () => void;
+    /** Created and configured: close and show it. */
+    ondone: (id: string) => void | Promise<void>;
+  }
 
   interface Props {
     /** What the backend returned when the screen was opened. */
     initial: ServiceSettings;
-    workspaceName: string;
+    workspaceName?: string;
+    add?: AddMode;
     /** The recipe's own icon, shown when the service has no custom one. */
     iconSvg: string | null;
     tab?: TabId;
@@ -39,7 +68,8 @@
     onchanged: () => void | Promise<void>;
   }
 
-  const TABS: { id: TabId; label: string }[] = [
+  const ALL_TABS: { id: TabId; label: string }[] = [
+    { id: 'general', label: 'General' },
     { id: 'notifications', label: 'Notifications' },
     { id: 'sleep', label: 'Sleep' },
     { id: 'appearance', label: 'Appearance' },
@@ -53,11 +83,36 @@
     ['upload', 'Upload'],
   ];
 
-  let { initial, workspaceName, iconSvg, tab = 'notifications', onclose, onchanged }: Props =
-    $props();
+  let {
+    initial,
+    workspaceName = '',
+    add,
+    iconSvg,
+    tab = add ? 'general' : 'notifications',
+    onclose,
+    onchanged,
+  }: Props = $props();
+
+  // svelte-ignore state_referenced_locally
+  const TABS = add ? ALL_TABS : ALL_TABS.filter((t) => t.id !== 'general');
+  // Add mode only: the fields of the General tab.
+  // svelte-ignore state_referenced_locally
+  let addName = $state(add?.recipeName === 'Custom Website' ? '' : (add?.recipeName ?? ''));
+  let addTeamId = $state('');
+  let addUrl = $state('');
+  // svelte-ignore state_referenced_locally
+  let addWorkspaceId = $state(add?.workspaceId ?? '');
+  let addNewWorkspaceName = $state('');
+  const NEW_WORKSPACE = '__new__';
+  const addWorkspaceLabel = $derived(
+    addWorkspaceId === NEW_WORKSPACE
+      ? addNewWorkspaceName.trim() || 'a new workspace'
+      : (add?.workspaces.find((w) => w.id === addWorkspaceId)?.name ?? ''),
+  );
 
   // svelte-ignore state_referenced_locally
   let current = $state<ServiceSettings>(initial);
+  const displayName = $derived(add ? addName.trim() || add.recipeName : current.name);
   // svelte-ignore state_referenced_locally
   let activeTab = $state<TabId>(tab);
   let timers = $state({ suspend_after_min: 5, hibernate_after_min: 60 });
@@ -104,6 +159,52 @@
   /** For the parent: run `action` now, or after the user agrees to drop unsaved edits. */
   export function guarded(action: () => void) {
     guard(action);
+  }
+
+  async function create() {
+    if (!add || saving) return;
+    error = null;
+    const name = addName.trim();
+    if (!name) return fail('general', 'Give the service a name.');
+    if (add.hasTeamId && !addTeamId.trim()) return fail('general', 'Enter the team ID.');
+    if ((add.custom || add.hasCustomUrl) && add.custom && !addUrl.trim())
+      return fail('general', 'Enter the website address.');
+    if (addWorkspaceId === NEW_WORKSPACE && !addNewWorkspaceName.trim())
+      return fail('general', 'Name the new workspace.');
+    saving = true;
+    const want = $state.snapshot(draft) as ServiceDraft;
+    let id: string;
+    try {
+      id = await add.oncreate({
+        name,
+        teamId: add.hasTeamId ? addTeamId.trim() : null,
+        customUrl: add.custom || add.hasCustomUrl ? addUrl.trim() : null,
+        workspaceId: addWorkspaceId,
+        newWorkspaceName: addNewWorkspaceName.trim(),
+        notificationsEnabled: want.notifications.enabled,
+      });
+    } catch (err) {
+      saving = false;
+      error = String(err);
+      return;
+    }
+    // The service exists now; a failed extra setting must not stop it showing up.
+    try {
+      if (JSON.stringify(want.notifications) !== JSON.stringify(saved.notifications))
+        await updateServiceNotifications(id, want.notifications);
+      if (want.showBadge !== saved.showBadge) await updateServiceBadge(id, want.showBadge);
+      if (groups.includes('sleep')) await updateServiceResources(id, resourcePolicy(want));
+      if (groups.includes('appearance')) await updateServiceAppearance(id, want.appearance);
+    } catch (err) {
+      console.error('could not apply a setting to the new service', err);
+    }
+    saving = false;
+    await add.ondone(id);
+  }
+
+  function fail(onTab: TabId, message: string) {
+    activeTab = onTab;
+    error = message;
   }
 
   async function save() {
@@ -185,17 +286,19 @@
 
   const subtitle = $derived(
     {
-      notifications: `Control what ${current.name} shows you.`,
-      sleep: `Choose how ${current.name} behaves in the background.`,
-      appearance: `Change how ${current.name} looks in the rail.`,
-      permissions: `What ${current.name} may use on this computer.`,
+      general: 'Name it and choose the workspace it belongs to.',
+      notifications: `Control what ${displayName} shows you.`,
+      sleep: `Choose how ${displayName} behaves in the background.`,
+      appearance: `Change how ${displayName} looks in the rail.`,
+      permissions: `What ${displayName} may use on this computer.`,
     }[activeTab],
   );
   const summary = $derived<Record<TabId, string>>({
+    general: addWorkspaceLabel,
     notifications: notificationsLabel(draft.notifications),
     sleep: sleepLabel(draft),
     appearance: appearanceLabel(draft.appearance),
-    permissions: String(permissionCount),
+    permissions: add ? 'Ask' : String(permissionCount),
   });
 </script>
 
@@ -211,18 +314,26 @@
   <button
     type="button"
     class="ss-close"
-    aria-label="Close service settings"
+    aria-label={add ? "Close add service" : "Close service settings"}
     onclick={() => guard(onclose)}
   >
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
   </button>
 
   <nav class="ss-nav" aria-label="Service settings sections">
+    {#if add}
+      <button type="button" class="ss-back" data-testid="add-back" onclick={() => guard(add.onback)}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
+        All services
+      </button>
+    {/if}
     <div class="ss-who">
-      {@render tile(current.name, draft.appearance, 48)}
+      {@render tile(displayName, draft.appearance, 48)}
       <div class="ss-who-text">
-        <span class="ss-who-name">{current.name}</span>
-        <span class="ss-who-sub">In the {workspaceName} workspace</span>
+        <span class="ss-who-name">{displayName}</span>
+        <span class="ss-who-sub">
+          {add ? `Adding to ${addWorkspaceLabel}` : `In the ${workspaceName} workspace`}
+        </span>
       </div>
     </div>
     <div role="tablist" aria-label="Service settings sections" class="ss-tabs">
@@ -237,7 +348,9 @@
           onclick={() => (activeTab = t.id)}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
-            {#if t.id === 'notifications'}
+            {#if t.id === 'general'}
+              <path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6" />
+            {:else if t.id === 'notifications'}
               <path d="M6 9a6 6 0 0 1 12 0c0 6 2 7.5 2 7.5H4S6 15 6 9zM10 20a2 2 0 0 0 4 0" />
             {:else if t.id === 'sleep'}
               <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" />
@@ -253,7 +366,11 @@
       {/each}
     </div>
     <p class="ss-foot">
-      These settings apply to {current.name} only. Global defaults live in Settings.
+      {#if add}
+        Everything here has a default. You can change it later in the service's settings.
+      {:else}
+        These settings apply to {displayName} only. Global defaults live in Settings.
+      {/if}
     </p>
   </nav>
 
@@ -265,11 +382,70 @@
           <p>{subtitle}</p>
         </header>
 
+        {#if activeTab === 'general' && add}
+          <section class="ss-card" data-testid="add-general">
+            <label class="ss-field">
+              <span class="ss-field-title">Name</span>
+              <input
+                type="text"
+                class="ss-input"
+                bind:value={addName}
+                maxlength="50"
+                placeholder="My service"
+                data-testid="add-name"
+              />
+              {#if add.existingCount > 0}
+                <span class="ss-help">
+                  You already have {add.existingCount} {add.recipeName}. Add a label such as "{add.recipeName} Work" to tell them apart.
+                </span>
+              {/if}
+            </label>
+            {#if add.hasTeamId}
+              <label class="ss-field">
+                <span class="ss-field-title">Team ID</span>
+                <span class="ss-affixed">
+                  {#if add.urlInputPrefix}<span class="ss-affix">{add.urlInputPrefix}</span>{/if}
+                  <input type="text" class="ss-input" bind:value={addTeamId} placeholder="acme" data-testid="add-team" />
+                  {#if add.urlInputSuffix}<span class="ss-affix">{add.urlInputSuffix}</span>{/if}
+                </span>
+              </label>
+            {/if}
+            {#if add.custom || add.hasCustomUrl}
+              <label class="ss-field">
+                <span class="ss-field-title">Website address</span>
+                <input type="url" class="ss-input" bind:value={addUrl} placeholder="https://example.com" data-testid="add-url" />
+              </label>
+            {/if}
+            <label class="ss-field">
+              <span class="ss-field-title">Workspace</span>
+              <select class="ss-select" bind:value={addWorkspaceId} data-testid="add-workspace">
+                {#each add.workspaces as ws (ws.id)}
+                  <option value={ws.id}>{ws.name} ({ws.serviceCount} {ws.serviceCount === 1 ? 'service' : 'services'})</option>
+                {/each}
+                <option value={NEW_WORKSPACE}>+ New workspace...</option>
+              </select>
+            </label>
+            {#if addWorkspaceId === NEW_WORKSPACE}
+              <label class="ss-field">
+                <span class="ss-field-title">New workspace name</span>
+                <input
+                  type="text"
+                  class="ss-input"
+                  bind:value={addNewWorkspaceName}
+                  maxlength="50"
+                  placeholder="Work"
+                  data-testid="add-workspace-name"
+                />
+              </label>
+            {/if}
+          </section>
+        {/if}
+
         {#if activeTab === 'notifications'}
           <section class="ss-card">
             {@render row(
               'Enable notifications',
-              `Show a system toast when ${current.name} sends one.`,
+              `Show a system toast when ${displayName} sends one.`,
               draft.notifications.enabled,
               (v) => (draft.notifications.enabled = v),
             )}
@@ -363,7 +539,7 @@
           <section class="ss-card" data-testid="appearance-section">
             <h3 class="ss-card-title">Icon</h3>
             <div class="ss-preview-row">
-              {@render tile(current.name, draft.appearance, 76)}
+              {@render tile(displayName, draft.appearance, 76)}
               <div class="ss-seg" role="group" aria-label="Icon source">
                 {#each MARK_MODES as [value, label] (value)}
                   <button
@@ -518,6 +694,13 @@
 
         {#if activeTab === 'permissions'}
           <section class="ss-card">
+            {#if add}
+              <h3 class="ss-card-title">Permissions</h3>
+              <p class="ss-help">
+                Pingilot asks the first time a site wants the camera, microphone, location or similar.
+                Your answers are saved here once the service exists.
+              </p>
+            {:else}
             <div class="ss-card-head">
               <h3 class="ss-card-title">Saved permissions</h3>
               <button
@@ -543,6 +726,7 @@
               </ul>
             {/if}
             <p class="ss-help">Resetting applies straight away; it is not part of Save.</p>
+            {/if}
           </section>
         {/if}
       </div>
@@ -551,7 +735,7 @@
     <footer class="ss-footer">
       {#if pending}
         <span class="ss-status" role="alert">
-          <strong>Discard changes?</strong> Your edits to {current.name} are not saved.
+          <strong>Discard changes?</strong> Your edits to {displayName} are not saved.
         </span>
         <button type="button" class="ss-ghost" onclick={() => (pending = null)}>
           Keep editing
@@ -566,6 +750,23 @@
           }}
         >
           Discard
+        </button>
+      {:else if add}
+        <span class="ss-status" class:dirty role="status">
+          <span class="ss-status-dot" aria-hidden="true"></span>
+          {#if error}
+            <span class="ss-error" role="alert">{error}</span>
+          {:else if dirty}
+            {groups.length} {groups.length === 1 ? 'setting' : 'settings'} changed
+          {:else}
+            Using the default settings
+          {/if}
+        </span>
+        <button type="button" class="ss-ghost" data-testid="add-cancel" onclick={() => guard(onclose)}>
+          Cancel
+        </button>
+        <button type="button" class="ss-save" data-testid="add-submit" disabled={saving} onclick={create}>
+          Add service
         </button>
       {:else}
         <span class="ss-status" class:dirty role="status">
@@ -682,6 +883,39 @@
     overflow-y: auto;
     border-right: 1px solid var(--border);
     background: var(--rail-bg);
+  }
+  .ss-back {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    align-self: flex-start;
+    padding: 4px 8px 4px 4px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .ss-back:hover {
+    color: var(--text);
+    background: var(--hover);
+  }
+  .ss-back svg {
+    width: 16px;
+    height: 16px;
+  }
+  .ss-affixed {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ss-affixed .ss-input {
+    flex: 1;
+    min-width: 0;
+  }
+  .ss-affix {
+    color: var(--muted);
+    font-size: 13px;
   }
   .ss-who {
     display: flex;

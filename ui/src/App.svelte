@@ -82,6 +82,7 @@
     type UnlistenFn,
   } from './lib/api';
   import { formatBytes, formatDiagnostics, formatIdle } from './lib/diagnostics';
+  import AddCatalog from './lib/AddCatalog.svelte';
   import ServiceSettingsScreen from './lib/ServiceSettings.svelte';
   import RailFolder from './lib/RailFolder.svelte';
   import RailServiceTile from './lib/RailServiceTile.svelte';
@@ -123,11 +124,6 @@
   let showAddForm = $state(false);
   let recipeSearch = $state('');
   let selectedRecipe = $state<RecipeSummary | 'custom' | null>(null);
-  let newName = $state('');
-  let newTeamId = $state('');
-  let newUrl = $state('');
-  let newNotifications = $state(true);
-  let addError = $state<string | null>(null);
 
   let diagnostics = $state<DiagnosticsRow[]>([]);
   let copied = $state(false);
@@ -284,7 +280,6 @@
   function closeOverlays(keep: Screen | null = null) {
     if (keep !== 'addForm') {
       showAddForm = false;
-      addError = null;
     }
     if (keep !== 'settings') showSettings = false;
     if (keep !== 'switcher') showSwitcher = false;
@@ -880,20 +875,20 @@
     return () => observer.disconnect();
   });
 
-  async function toggleAddForm(open: boolean) {
+  async function toggleAddForm(open: boolean, workspaceId?: string) {
     if (!open) {
       showAddForm = false;
-      addError = null;
       await syncModalState();
       return;
     }
-    afterEditors(() => void openAddForm());
+    afterEditors(() => void openAddForm(workspaceId));
   }
 
-  async function openAddForm() {
+  async function openAddForm(workspaceId?: string) {
     closeOverlays('addForm');
     showAddForm = true;
-    newWorkspaceId = workspaces.find((w) => w.isActive)?.id ?? workspaces[0]?.id ?? '';
+    newWorkspaceId =
+      workspaceId ?? workspaces.find((w) => w.isActive)?.id ?? workspaces[0]?.id ?? '';
     newWorkspaceName = '';
     recipeSearch = '';
     selectedRecipe = null;
@@ -905,11 +900,6 @@
 
   function pickRecipe(choice: RecipeSummary | 'custom') {
     selectedRecipe = choice;
-    addError = null;
-    newName = choice === 'custom' ? '' : choice.name;
-    newTeamId = '';
-    newUrl = '';
-    newNotifications = true;
   }
 
   async function onActivate(id: string) {
@@ -1188,37 +1178,51 @@
     }
   }
 
-  async function onAddService(event: SubmitEvent) {
-    event.preventDefault();
-    if (!selectedRecipe) return;
-    addError = null;
-    try {
-      let workspaceId = newWorkspaceId || null;
-      if (newWorkspaceId === NEW_WORKSPACE) {
-        workspaceId = await addWorkspace(newWorkspaceName, { image: null, color: null });
-      }
-      const id = await addService({
-        workspaceId,
-        recipeId: selectedRecipe === 'custom' ? 'custom' : selectedRecipe.id,
-        name: newName,
-        teamId: selectedRecipe !== 'custom' && selectedRecipe.hasTeamId ? newTeamId : null,
-        customUrl:
-          selectedRecipe === 'custom' || selectedRecipe.hasCustomUrl ? newUrl : null,
-        notificationsEnabled: newNotifications,
-      });
-      newName = '';
-      newTeamId = '';
-      newUrl = '';
-      selectedRecipe = null;
-      showAddForm = false;
-      modalOpenSent = permissionPrompts.length > 0;
-      await setModalOpen(false);
-      await activateService(id);
-      await refresh();
-      await syncModalState();
-    } catch (err) {
-      addError = String(err);
+  /** Settings a new service starts with; the add screen edits a copy of these. */
+  function newServiceDefaults(name: string): ServiceSettings {
+    return {
+      id: '',
+      name,
+      notifications: { enabled: true, sound: true, showContent: true },
+      permissions: {},
+      appearance: { text: null, image: null, background: null },
+      resources: 'default',
+      showBadge: true,
+    };
+  }
+
+  /** Create the service (and its workspace first, when asked); the add screen applies the rest. */
+  async function createService(input: {
+    name: string;
+    teamId: string | null;
+    customUrl: string | null;
+    workspaceId: string;
+    newWorkspaceName: string;
+    notificationsEnabled: boolean;
+  }): Promise<string> {
+    if (!selectedRecipe) throw new Error('No service picked');
+    let workspaceId: string | null = input.workspaceId || null;
+    if (input.workspaceId === NEW_WORKSPACE) {
+      workspaceId = await addWorkspace(input.newWorkspaceName, { image: null, color: null });
     }
+    return addService({
+      workspaceId,
+      recipeId: selectedRecipe === 'custom' ? 'custom' : selectedRecipe.id,
+      name: input.name,
+      teamId: input.teamId,
+      customUrl: input.customUrl,
+      notificationsEnabled: input.notificationsEnabled,
+    });
+  }
+
+  async function finishAdd(id: string) {
+    selectedRecipe = null;
+    showAddForm = false;
+    modalOpenSent = permissionPrompts.length > 0;
+    await setModalOpen(false);
+    await activateService(id);
+    await refresh();
+    await syncModalState();
   }
 </script>
 
@@ -1267,7 +1271,7 @@
               tabindex={railTabStop === `a:${folder.workspace.id}` ? 0 : -1}
               title="Add service"
               aria-label="Add service"
-              onclick={() => toggleAddForm(true)}
+              onclick={() => toggleAddForm(true, folder.workspace.id)}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
             </button>
@@ -1279,7 +1283,7 @@
             tile={serviceTile}
             ontoggle={onCollapseFolder}
             onexpand={() => onExpandFolder(folder.workspace.id)}
-            onadd={() => toggleAddForm(true)}
+            onadd={() => toggleAddForm(true, folder.workspace.id)}
             onsettings={() => openWorkspaceEditor(folder.workspace.id)}
           />
         {/if}
@@ -2261,103 +2265,40 @@
       </div>
     </div>
   {:else if showAddForm}
-    <div class="add-dialog" role="dialog" aria-label="Add service">
-      {#if selectedRecipe === null}
-        <div class="dialog-header">
-          <h2>Add service</h2>
-          <button type="button" class="ghost" onclick={() => toggleAddForm(false)}>Close</button>
-        </div>
-        <input
-          class="search"
-          type="search"
-          bind:value={recipeSearch}
-          placeholder="Search services..."
-          aria-label="Search services"
-          use:focusOnMount
+    {#if selectedRecipe === null}
+      <AddCatalog
+        {recipes}
+        services={allServices}
+        onpick={pickRecipe}
+        onclose={() => toggleAddForm(false)}
+      />
+    {:else}
+      {@const picked = selectedRecipe}
+      {#key picked === 'custom' ? 'custom' : picked.id}
+        <ServiceSettingsScreen
+          initial={newServiceDefaults(picked === 'custom' ? 'Custom Website' : picked.name)}
+          iconSvg={picked === 'custom' ? null : picked.iconSvg}
+          add={{
+            recipeName: picked === 'custom' ? 'Custom Website' : picked.name,
+            custom: picked === 'custom',
+            hasTeamId: picked !== 'custom' && picked.hasTeamId,
+            urlInputPrefix: picked === 'custom' ? null : picked.urlInputPrefix,
+            urlInputSuffix: picked === 'custom' ? null : picked.urlInputSuffix,
+            hasCustomUrl: picked !== 'custom' && picked.hasCustomUrl,
+            workspaces,
+            workspaceId: newWorkspaceId,
+            existingCount: allServices.filter(
+              (x) => x.recipeId === (picked === 'custom' ? 'custom' : picked.id),
+            ).length,
+            oncreate: createService,
+            onback: () => (selectedRecipe = null),
+            ondone: finishAdd,
+          }}
+          onclose={() => toggleAddForm(false)}
+          onchanged={refresh}
         />
-        <div class="catalog">
-          {#each filteredRecipes as recipe (recipe.id)}
-            <button type="button" class="catalog-item" onclick={() => pickRecipe(recipe)}>
-              <img class="catalog-icon" src={svgDataUrl(recipe.iconSvg)} alt="" />
-              <span>{recipe.name}</span>
-            </button>
-          {/each}
-          <button type="button" class="catalog-item" onclick={() => pickRecipe('custom')}>
-            <span class="catalog-custom">+</span>
-            <span>Custom Website</span>
-          </button>
-        </div>
-      {:else}
-        <form class="add-form" onsubmit={onAddService}>
-          <div class="dialog-header">
-            <button type="button" class="ghost" onclick={() => (selectedRecipe = null)}>← Back</button>
-            <h2>{selectedRecipe === 'custom' ? 'Custom Website' : selectedRecipe.name}</h2>
-          </div>
-          <label>
-            Name
-            <input type="text" bind:value={newName} required placeholder="My service" />
-          </label>
-          {#if selectedRecipe !== 'custom' && selectedRecipe.hasTeamId}
-            <label>
-              Team ID
-              <div class="team-row">
-                {#if selectedRecipe.urlInputPrefix}
-                  <span class="affix">{selectedRecipe.urlInputPrefix}</span>
-                {/if}
-                <input type="text" bind:value={newTeamId} required placeholder="acme" />
-                {#if selectedRecipe.urlInputSuffix}
-                  <span class="affix">{selectedRecipe.urlInputSuffix}</span>
-                {/if}
-              </div>
-            </label>
-          {/if}
-          {#if selectedRecipe === 'custom' || selectedRecipe.hasCustomUrl}
-            <label>
-              URL
-              <input
-                type="url"
-                bind:value={newUrl}
-                required={selectedRecipe === 'custom'}
-                placeholder="https://example.com"
-              />
-            </label>
-          {/if}
-          <label>
-            Workspace
-            <select bind:value={newWorkspaceId} data-testid="add-workspace">
-              {#each workspaces as ws (ws.id)}
-                <option value={ws.id}>{ws.name}</option>
-              {/each}
-              <option value={NEW_WORKSPACE}>+ New workspace...</option>
-            </select>
-          </label>
-          {#if newWorkspaceId === NEW_WORKSPACE}
-            <label>
-              New workspace name
-              <input
-                type="text"
-                bind:value={newWorkspaceName}
-                required
-                maxlength="50"
-                placeholder="Work"
-                data-testid="add-workspace-name"
-              />
-            </label>
-          {/if}
-          <label class="checkbox">
-            <input type="checkbox" bind:checked={newNotifications} />
-            <span>Enable notifications</span>
-          </label>
-          {#if addError}
-            <p class="error">{addError}</p>
-          {/if}
-          <div class="actions">
-            <button type="button" onclick={() => toggleAddForm(false)}>Cancel</button>
-            <button type="submit" class="primary">Add</button>
-          </div>
-        </form>
-      {/if}
-    </div>
+      {/key}
+    {/if}
   {:else if crashedActive}
     <main class="empty crash" data-testid="crash-overlay">
       <h1>{crashedActive.name} stopped unexpectedly</h1>
@@ -2704,103 +2645,8 @@
 
   /* ---- Add service --------------------------------------------------- */
   .search,
-  .add-form input:not([type='checkbox']) {
-    font: inherit;
-    font-size: 14px;
-    padding: 8px 11px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-md);
-    background: var(--bg);
-    color: var(--text);
-    min-width: 0;
-    transition: border-color var(--t) ease;
-  }
   .search:hover,
-  .add-form input:not([type='checkbox']):hover {
-    border-color: var(--muted);
-  }
   .search:focus,
-  .add-form input:not([type='checkbox']):focus {
-    border-color: var(--accent-strong);
-  }
-  .add-form input:not([type='checkbox']) {
-    flex: 1;
-  }
-  .catalog {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-    max-height: 340px;
-    overflow-y: auto;
-    padding: 2px;
-  }
-  .catalog-item {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 8px;
-    padding: 14px 8px 12px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--rail-bg);
-    color: var(--text);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    text-align: center;
-    transition:
-      border-color var(--t) ease,
-      background-color var(--t) ease,
-      transform var(--t) ease;
-  }
-  .catalog-item:hover {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    transform: translateY(-1px);
-  }
-  .catalog-icon {
-    width: 30px;
-    height: 30px;
-  }
-  .catalog-custom {
-    width: 30px;
-    height: 30px;
-    display: grid;
-    place-items: center;
-    font-size: 22px;
-    color: var(--muted);
-  }
-  .add-form {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-  .add-form label {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--muted);
-  }
-  .add-form label.checkbox {
-    flex-direction: row;
-    align-items: center;
-    gap: 10px;
-    font-size: 13px;
-    font-weight: 400;
-    color: var(--text);
-    cursor: pointer;
-  }
-  .team-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .affix {
-    font-size: 13px;
-    color: var(--muted);
-  }
 
   /* ---- Buttons ------------------------------------------------------- */
   .actions {
