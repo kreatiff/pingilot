@@ -182,7 +182,7 @@
     border-radius: 18px 18px 0 0;
   }
   .row.bottom {
-    padding-bottom: 9px;
+    padding: 0;
     border-bottom-width: 1px;
     border-radius: 0 0 18px 18px;
   }
@@ -215,25 +215,26 @@
     /* The tint gives the glyph a 3:1 edge against the folder fill. */
     box-shadow: 0 0 0 1px var(--tint);
   }
+  /* Small bar flush with the container's bottom border. */
   .add-tile {
-    width: 44px;
-    height: 44px;
+    width: 100%;
+    height: 28px;
     display: grid;
     place-items: center;
     padding: 0;
-    border-radius: 13px;
-    border: 1px dashed var(--border-strong);
+    border: 0;
+    border-radius: 6px 6px 17px 17px;
     background: transparent;
     color: var(--muted);
     cursor: pointer;
   }
   .add-tile:hover {
     color: var(--text);
-    border-color: var(--accent);
+    background: rgba(232, 235, 242, 0.07);
   }
   .add-tile svg {
-    width: 20px;
-    height: 20px;
+    width: 16px;
+    height: 16px;
     fill: none;
     stroke: currentColor;
     stroke-width: 1.8;
