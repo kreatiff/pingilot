@@ -219,6 +219,9 @@ pub struct Config {
 pub struct Workspace {
     pub id: Uuid,
     pub name: String,
+    pub icon: Option<String>,         // schema v2: one emoji, or None for a first-letter mark
+    pub image: Option<String>,        // schema v2: PNG/JPEG/WebP data URL (a rasterised logo); wins over icon
+    pub color: Option<String>,        // schema v2: chip background `#rrggbb`, None = generated colour
     pub service_ids: Vec<Uuid>,
     pub last_active_service_id: Option<Uuid>, // M1: shown first on restart/switch
 }
@@ -664,12 +667,18 @@ The Svelte UI webview fills the whole window and sits under the service webviews
 **Layout**
 
 - Native title bar in v1. Minimum window size 800 × 600.
-- Left rail 64 px wide, expandable to 220 px with labels. Top to bottom: workspace switcher, the current workspace's services, the "+" button. At the bottom: do-not-disturb toggle and Settings.
+- Left rail 64 px wide, expandable to 220 px with labels. Top to bottom: one folder per workspace (see Workspaces), a divider, then buttons: do-not-disturb, Manage workspaces and Settings.
 - A service icon shows its badge and state: dimmed when Unloaded, a small moon when Suspended, a warning mark when Crashed, greyed when Disabled.
 - Drag to reorder services and workspaces.
 - Empty state: "Add your first service" with the catalog.
 
-**Workspaces**: a named, ordered group of services. Each service belongs to exactly one workspace. Switching workspace activates that workspace's last active service.
+**Workspaces**: a named, ordered group of services (name up to 50 characters, optional picked icon or logo, optional chip colour, at most 20 workspaces). Each service belongs to exactly one workspace. Switching workspace activates that workspace's last active service, or shows an empty service area when it has none. Icons come from the bundled SVG Logos and Simple Icons (CC0) and Tabler (MIT) sets through a searchable, category-filtered picker shared with the service Appearance tab; see `docs/plans/icons.md`. The workspace settings screen is master and detail with a Save / Discard footer and drag-to-reorder (`docs/plans/workspace-settings-redesign.md`). Full design and open items: `docs/plans/workspaces.md`.
+
+- **Workspace folders** (decision 0005, supersedes the dropdown chip): the rail shows one folder per workspace, in workspace order, as an accordion with one folder open at a time. The open folder is a tinted container (the workspace colour at 16% alpha) with a header showing only the workspace glyph, then its service tiles. Every other folder is one tile with a 2x2 preview of its first four services, its name, and an unread total. Clicking a collapsed folder activates that workspace and opens it; clicking the open folder's header collapses it without changing the active service (the collapsed tile keeps the active marker). With a single workspace the rail shows a plain service list and no folder chrome. Every open folder (and the plain list) ends with a dashed "+" tile that adds a service to that workspace; an empty workspace shows only its header and that tile. The Manage workspaces button in the footer opens the settings screen, where new, rename, icon, order and remove live. Tooltips are native `title` tooltips (name, " · "-joined state, shortcut); a custom card cannot draw over the service `HWND`s. Badges: unread count pill top right (99+ cap), attention dot, moon (Suspended) or warning (Crashed) top left, bell-off (muted) or mic/speaker bottom left.
+- The workspace on screen follows the active service: a toast click, quick switcher pick or link rule that activates a service in another workspace moves the rail there. Moving the service that is on screen to another workspace moves the rail with it.
+- The rail lists every workspace's services (the open folder in full, the others as previews). The quick switcher searches every workspace and labels each result with its workspace when there are two or more. The service context menu has "Move to workspace". Add Service has a Workspace field (default: the current one, or create a new one).
+- Deleting a workspace that has services asks first: move them to a chosen workspace (default: the previous one, or the next when it was first) or delete them with it. The services are moved or removed one by one before the workspace goes, so deleting never takes services along unasked.
+- Startup preloads notification-on services in every workspace, not only the first, so toasts arrive from workspaces that are not on screen.
 
 **Service context menu** (right-click): Reload, Mute notifications, Hibernate now, Clear data, Disable, Settings, Remove.
 
@@ -677,8 +686,9 @@ The Svelte UI webview fills the whole window and sits under the service webviews
 
 | Dialog | Contents |
 | --- | --- |
-| Add service | Searchable recipe grid, then a form: name, team id with prefix and suffix, custom URL, workspace, notifications on or off |
-| Service settings | All `ServiceConfig` fields, plus stored permission decisions with Reset |
+| Add service | Two full-area screens (no dialog). Step 1: a searchable, category-filtered grid of recipes with an "N added" count and a Custom website card. Step 2 reuses the service settings screen: General (name, team id with prefix and suffix, custom URL, workspace, new workspace), Notifications, Sleep, Appearance, Permissions (informational), with Cancel and Add service in the footer. The service is created first, then the changed settings are applied to it. The Workspace field defaults to the workspace whose "+" opened the screen. Categories come from a UI-side table (`catalog.ts`), not the recipe. |
+| Service settings | Notifications, Sleep, Appearance and Permissions tabs with a Save / Discard footer (no autosave), plus stored permission decisions with Reset; see `docs/plans/service-settings-redesign.md` |
+| Settings screen (global) | Same layout as service settings: full-area screen, tab list on the left with a summary per tab, cards on the right. Edits go into a draft; a footer shows Unsaved changes with Discard and Save changes, and leaving with unsaved edits asks first. Diagnostics, About and the config file section act immediately and are not part of the draft |
 | Settings: General | Start minimized, close to tray, autostart, theme, global hotkey, show in taskbar, always on top, service name in the window title, ask before quitting, download folder and what to do when a download finishes, config export and import |
 | Settings: Links | Default pop-up and link handling, link rules (pattern to service) |
 | Settings: Notifications | Do-not-disturb schedule, flash taskbar |
@@ -734,7 +744,7 @@ Added after M5 (see `docs/plans/config-portability.md`). Pingilot makes no netwo
 
 - **Export / import**: a JSON file with `format: "pingilot-config"`, `version`, the services (ids kept) and the settings. Never sessions. `dnd` and `onepassword` are never included. Export can leave out machine-specific settings (start with Windows, start hidden, global hotkey, memory cap).
 - **Import** shows what will change before anything is applied. The user chooses which services (new and changed are listed), whether to apply general settings, and whether to also overwrite machine-specific settings (off by default, each changed value shown as old and new). Existing services with the same id are updated; others are added; nothing is deleted.
-- **Location**: `--config <path>` overrides a `location.json` pointer in the default data folder, which overrides the default. Changing it copies the current config and never overwrites an existing file. In portable mode the pointer and the "Change location" UI are off; `--config` still works and a relative path resolves against the portable folder.
+- **Location**: `--config <path>` overrides a `location.json` pointer in the default data folder, which overrides the default. Changing it copies the current config to a new path. If a file is already at the chosen path (including when going back to the default), nothing happens until the user picks: **use that file** (it must be a real config, not an export; Pingilot restarts and loads it whole, and the current config stays where it was as a backup) or **replace it with the current config** (the old file is kept as `config.old-<time>.json`), or cancel. In portable mode the pointer and the "Change location" UI are off; `--config` still works and a relative path resolves against the portable folder.
 - **Folder sync**: pointing the location at a folder synced by another tool is the supported "sync". Pingilot polls the file every 5 s and, when it changed outside the app, offers the import review for it.
 
 ## Portable mode

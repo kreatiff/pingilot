@@ -16,7 +16,7 @@ use crate::ServiceId;
 use crate::appearance::Appearance;
 
 /// Current schema version. Bump it and add a migration for every schema change.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -44,6 +44,13 @@ impl Default for Config {
 pub struct Workspace {
     pub id: Uuid,
     pub name: String,
+    /// A single emoji, or `None` for the first-letter fallback. Added in schema v2.
+    pub icon: Option<String>,
+    /// PNG/JPEG/WebP data URL shown instead of `icon` (a rasterised brand logo or
+    /// picture). Added with schema v2.
+    pub image: Option<String>,
+    /// Chip background as `#rrggbb`. Added with schema v2.
+    pub color: Option<String>,
     pub service_ids: Vec<ServiceId>,
     /// SPEC "Startup": the service to show when this workspace is shown,
     /// provided it's still in `service_ids` and enabled. Added in M1; not in
@@ -56,6 +63,9 @@ impl Workspace {
         Self {
             id: Uuid::now_v7(),
             name: name.into(),
+            icon: None,
+            image: None,
+            color: None,
             service_ids: Vec::new(),
             last_active_service_id: None,
         }
@@ -643,12 +653,27 @@ pub fn migrate(mut value: Value) -> Result<Config, ConfigError> {
             supported: SCHEMA_VERSION,
         });
     }
-    // Add `migrate_v1_to_v2` etc. here, each with a test, when the schema changes:
-    // if found < 2 { value = migrate_v1_to_v2(value)?; }
+    if found < 2 {
+        value = migrate_v1_to_v2(value);
+    }
     if let Some(obj) = value.as_object_mut() {
         obj.insert("schema_version".into(), Value::from(SCHEMA_VERSION));
     }
     Ok(serde_json::from_value(value)?)
+}
+
+/// v1 -> v2: workspaces gain `icon`, `image` and `color` (null).
+fn migrate_v1_to_v2(mut value: Value) -> Value {
+    if let Some(list) = value.get_mut("workspaces").and_then(Value::as_array_mut) {
+        for ws in list {
+            if let Some(obj) = ws.as_object_mut() {
+                obj.entry("icon").or_insert(Value::Null);
+                obj.entry("image").or_insert(Value::Null);
+                obj.entry("color").or_insert(Value::Null);
+            }
+        }
+    }
+    value
 }
 
 /// Save atomically: copy the current file to `.bak`, write a temp file, flush, rename over.
@@ -907,6 +932,18 @@ mod tests {
             assert_eq!(with(bad), Err(SettingsError::OnePasswordPath), "{bad}");
         }
         assert!(Settings::default().validated().is_ok());
+    }
+
+    #[test]
+    fn migrates_v1_workspaces_to_have_an_icon() {
+        let v1 = serde_json::json!({
+            "schema_version": 1,
+            "workspaces": [{ "id": Uuid::now_v7(), "name": "Home" }],
+        });
+        let config = migrate(v1).unwrap();
+        assert_eq!(config.schema_version, SCHEMA_VERSION);
+        assert_eq!(config.workspaces[0].name, "Home");
+        assert_eq!(config.workspaces[0].icon, None);
     }
 
     #[test]

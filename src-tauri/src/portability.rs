@@ -10,7 +10,7 @@ use pingilot_core::ServiceId;
 use pingilot_core::config;
 use pingilot_core::lifecycle::Lifecycle;
 use pingilot_core::portable::{self, ImportPreview, ImportSelection, PortableConfig};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter as _, Manager as _, State};
 use tauri_plugin_dialog::DialogExt as _;
 
@@ -309,29 +309,120 @@ pub async fn choose_download_folder(app: AppHandle) -> Result<Option<String>, St
     Ok(picked.map(|p| p.display().to_string()))
 }
 
-/// Move the config to `path` (`None` = back to the default location). Refuses to overwrite a
-/// file at `path`; going back to the default sets an existing default file aside instead.
+/// What to do when the chosen config location already holds a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigConflict {
+    /// Switch to the file that is there (Pingilot restarts to load it); the current config stays
+    /// where it is as a backup.
+    UseExisting,
+    /// Set the file aside as `config.old-<time>.json` and write the current config in its place.
+    ReplaceWithCurrent,
+}
+
+/// What is at a candidate config location, so the UI can ask before anything changes.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigTarget {
+    pub exists: bool,
+    /// Services in the existing file, when it is a usable Pingilot config.
+    pub services: Option<usize>,
+    /// Why the existing file cannot be switched to (it can still be replaced).
+    pub problem: Option<String>,
+}
+
+/// Read a config file that is about to become the live one. A portable export is not a config
+/// (every field has a default, so it would load as an empty one); refuse it.
+fn read_existing(path: &Path) -> Result<config::Config, String> {
+    let len = std::fs::metadata(path)
+        .map_err(|err| format!("could not read {}: {err}", path.display()))?
+        .len();
+    if len > MAX_FILE_BYTES {
+        return Err("this file is too large to be a Pingilot config".into());
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("could not read {}: {err}", path.display()))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| "it is not a Pingilot config file".to_string())?;
+    if value.get("format").and_then(serde_json::Value::as_str) == Some(portable::FORMAT) {
+        return Err("it is an exported file, not a config; use Import... for it".into());
+    }
+    config::migrate(value).map_err(|err| err.to_string())
+}
+
+/// The file `path` names (`None` = the default one) and the pointer to remember for it.
+fn resolve_target(location: &LocationState, path: Option<&str>) -> (PathBuf, Option<PathBuf>) {
+    match path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => (PathBuf::from(p), Some(PathBuf::from(p))),
+        None => (location.default_dir.join(location::DEFAULT_FILE), None),
+    }
+}
+
+/// Look at a candidate location without changing anything.
+#[tauri::command]
+pub fn inspect_config_target(
+    location: State<'_, LocationState>,
+    path: Option<String>,
+) -> Result<ConfigTarget, String> {
+    let (target, _) = resolve_target(&location, path.as_deref());
+    if let Some(reason) = location::unusable_reason(&target) {
+        return Err(format!("{} cannot be used: {reason}", target.display()));
+    }
+    if !target.exists() {
+        return Ok(ConfigTarget {
+            exists: false,
+            services: None,
+            problem: None,
+        });
+    }
+    Ok(match read_existing(&target) {
+        Ok(found) => ConfigTarget {
+            exists: true,
+            services: Some(found.services.len()),
+            problem: None,
+        },
+        Err(problem) => ConfigTarget {
+            exists: true,
+            services: None,
+            problem: Some(problem),
+        },
+    })
+}
+
+/// Move the config to `path` (`None` = back to the default location). A file already at `path`
+/// is never touched unless `conflict` says what to do with it.
 #[tauri::command]
 pub fn set_config_location(
+    app: AppHandle,
     state: State<'_, AppState>,
     location: State<'_, LocationState>,
     path: Option<String>,
+    conflict: Option<ConfigConflict>,
 ) -> Result<ConfigLocation, String> {
     if lock(&location.current).source == Source::Flag {
         return Err("Pingilot was started with --config, which decides the location. Start it without that flag to change it here.".into());
     }
-    let default_path = location.default_dir.join(location::DEFAULT_FILE);
-    let (target, pointer) = match path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-        Some(p) => (PathBuf::from(p), Some(PathBuf::from(p))),
-        None => (default_path.clone(), None),
-    };
+    let (target, pointer) = resolve_target(&location, path.as_deref());
     if target == state.config_path() {
         return Ok(location.snapshot());
     }
     if let Some(reason) = location::unusable_reason(&target) {
         return Err(format!("{} cannot be used: {reason}", target.display()));
     }
-    state.move_config_to(&target, pointer.is_none())?;
+    if target.exists() && conflict == Some(ConfigConflict::UseExisting) {
+        // Nothing is merged: validate, point at it and restart so every service, workspace and
+        // setting comes from that file. Our own config stays untouched at the old path.
+        read_existing(&target)
+            .map_err(|err| format!("{} cannot be used: {err}", target.display()))?;
+        location::write_pointer(&location.default_dir, pointer.as_deref())
+            .map_err(|err| format!("the location could not be remembered: {err}"))?;
+        crate::app::save_window_state(&app);
+        app.restart();
+    }
+    state.move_config_to(
+        &target,
+        conflict == Some(ConfigConflict::ReplaceWithCurrent),
+    )?;
     location::write_pointer(&location.default_dir, pointer.as_deref()).map_err(|err| {
         format!("the config was moved but the location could not be remembered: {err}")
     })?;
@@ -364,6 +455,39 @@ mod tests {
             services: vec![service],
             ..PortableConfig::default()
         }
+    }
+
+    #[test]
+    fn only_a_real_config_can_become_the_live_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).expect("write");
+            path
+        };
+
+        let (_keep, source) = state();
+        source.write_config(|c| {
+            c.services
+                .push(ServiceConfig::new("custom", "A", "https://a.example"));
+        });
+        let good = dir.path().join("good.json");
+        config::save(&good, &source.read_config()).expect("save");
+        assert_eq!(read_existing(&good).expect("config").services.len(), 1);
+
+        let export = PortableConfig::from_config(&source.read_config(), false).expect("export");
+        let exported = write(
+            "export.json",
+            &serde_json::to_string(&export).expect("json"),
+        );
+        assert!(
+            read_existing(&exported)
+                .expect_err("export")
+                .contains("Import")
+        );
+        assert!(read_existing(&write("junk.json", "not json")).is_err());
+        let future = write("future.json", "{\"schema_version\": 9999}");
+        assert!(read_existing(&future).is_err());
     }
 
     #[test]

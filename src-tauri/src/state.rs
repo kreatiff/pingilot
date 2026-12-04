@@ -108,6 +108,10 @@ pub struct AppState {
     /// `list_services` can answer from any thread without a main-thread
     /// round trip.
     active: RwLock<Option<ServiceId>>,
+    /// The workspace the rail shows. Follows the active service (so toast clicks,
+    /// the quick switcher and link rules all land in the right workspace) and is
+    /// set directly when the user picks an empty workspace.
+    active_workspace: RwLock<Option<pingilot_core::WorkspaceId>>,
     recipes: RecipeCatalog,
 }
 
@@ -170,6 +174,7 @@ impl AppState {
             runtime: RwLock::new(runtime),
             pending_prompts: RwLock::new(Vec::new()),
             active: RwLock::new(None),
+            active_workspace: RwLock::new(None),
             recipes,
         }
     }
@@ -204,10 +209,7 @@ impl AppState {
     pub fn move_config_to(&self, new_path: &Path, replace_existing: bool) -> Result<(), String> {
         if new_path.exists() {
             if !replace_existing {
-                return Err(format!(
-                    "{} already exists; choose another name or import it instead",
-                    new_path.display()
-                ));
+                return Err(format!("{} already exists", new_path.display()));
             }
             let secs = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -404,8 +406,30 @@ impl AppState {
         *recover(self.active.read())
     }
 
+    /// Set the active service. Activating one also moves the rail to its workspace;
+    /// clearing it leaves the rail where it is.
     pub fn set_active(&self, id: Option<ServiceId>) {
         *recover(self.active.write()) = id;
+        if let Some(id) = id {
+            let ws = pingilot_core::workspace::workspace_of(&self.read_config(), id);
+            if ws.is_some() {
+                *recover(self.active_workspace.write()) = ws;
+            }
+        }
+    }
+
+    /// The workspace the rail shows: the chosen one while it still exists, else the
+    /// first.
+    pub fn active_workspace(&self) -> Option<pingilot_core::WorkspaceId> {
+        let chosen = *recover(self.active_workspace.read());
+        let config = self.read_config();
+        chosen
+            .filter(|id| config.workspaces.iter().any(|w| w.id == *id))
+            .or_else(|| config.workspaces.first().map(|w| w.id))
+    }
+
+    pub fn set_active_workspace(&self, id: pingilot_core::WorkspaceId) {
+        *recover(self.active_workspace.write()) = Some(id);
     }
 
     pub fn set_audible(&self, id: ServiceId, audible: bool) -> bool {
@@ -489,6 +513,17 @@ impl AppState {
                 return false;
             };
             svc.resources = resources;
+            true
+        })
+    }
+
+    /// Rename a service. The caller has already validated `name`.
+    pub fn set_service_name(&self, id: ServiceId, name: String) -> bool {
+        self.write_config(|cfg| {
+            let Some(svc) = cfg.services.iter_mut().find(|s| s.id == id) else {
+                return false;
+            };
+            svc.name = name;
             true
         })
     }

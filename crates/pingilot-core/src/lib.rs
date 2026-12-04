@@ -27,3 +27,4 @@ pub mod zoom;
 
 /// Service ids are UUID v7 (time-ordered).
 pub type ServiceId = uuid::Uuid;
+pub type WorkspaceId = uuid::Uuid;

@@ -90,6 +90,7 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         )
     };
     crate::settings::requote_legacy_autostart(app);
+    crate::settings::claim_autostart(app);
     crate::settings::apply_theme(app, theme);
     crate::settings::apply_window_options(app, &app.state::<AppState>().read_config().settings);
     crate::settings::set_fill_shortcut(

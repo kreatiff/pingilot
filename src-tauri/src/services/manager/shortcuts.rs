@@ -5,7 +5,7 @@
 
 use pingilot_core::ServiceId;
 use pingilot_core::host::{HostEventSink, WebviewHost};
-use pingilot_core::lifecycle::Lifecycle;
+use pingilot_core::lifecycle::{self, Lifecycle};
 use pingilot_core::shortcuts::Shortcut;
 use pingilot_core::workspace::{self, Step};
 use pingilot_core::zoom;
@@ -22,6 +22,8 @@ pub enum UiShortcut {
     OpenSettings,
     /// A different service is now active: refresh and close open dialogs.
     Activated(ServiceId),
+    /// An empty workspace is now showing: refresh the rail.
+    WorkspaceChanged,
     /// Do Not Disturb was toggled: re-read it.
     DndToggled,
     /// `Ctrl+\`: fill the login of the active service from 1Password.
@@ -31,13 +33,39 @@ pub enum UiShortcut {
 }
 
 impl<H: WebviewHost> ServiceManager<H> {
-    /// The workspace the user is looking at: the one holding the active
-    /// service, else the first.
-    fn current_workspace(&self, state: &AppState) -> Option<ServiceId> {
-        let config = state.read_config();
-        self.active
-            .and_then(|id| workspace::workspace_of(&config, id))
-            .or_else(|| config.workspaces.first().map(|w| w.id))
+    /// The workspace the user is looking at.
+    fn current_workspace(&self, state: &AppState) -> Option<pingilot_core::WorkspaceId> {
+        state.active_workspace()
+    }
+
+    /// Show workspace `ws`: its last active (or first enabled) service, or an empty
+    /// service area when it has none. Returns the service now showing.
+    pub fn switch_workspace(
+        &mut self,
+        state: &AppState,
+        ws: pingilot_core::WorkspaceId,
+        on_event: HostEventSink,
+    ) -> Result<Option<ServiceId>, String> {
+        let target = {
+            let config = state.read_config();
+            if !config.workspaces.iter().any(|w| w.id == ws) {
+                return Err("no such workspace".into());
+            }
+            workspace::initial_service(&config, ws)
+        };
+        state.set_active_workspace(ws);
+        match target {
+            Some(id) => {
+                self.switch_to(state, id, on_event);
+            }
+            None => {
+                if let Some(previous) = self.active.take() {
+                    self.drive(state, previous, lifecycle::Event::Deactivate, on_event);
+                }
+                state.set_active(None);
+            }
+        }
+        Ok(target)
     }
 
     pub fn run_shortcut(
@@ -70,12 +98,14 @@ impl<H: WebviewHost> ServiceManager<H> {
                 self.switch_to(state, target, on_event)
             }
             Shortcut::NthWorkspace(n) => {
-                let target = {
-                    let config = state.read_config();
-                    let ws = workspace::nth_workspace(&config, n)?;
-                    workspace::initial_service(&config, ws)?
-                };
-                self.switch_to(state, target, on_event)
+                let ws = workspace::nth_workspace(&state.read_config(), n)?;
+                if self.current_workspace(state) == Some(ws) {
+                    return None;
+                }
+                match self.switch_workspace(state, ws, on_event).ok()? {
+                    Some(target) => Some(UiShortcut::Activated(target)),
+                    None => Some(UiShortcut::WorkspaceChanged),
+                }
             }
             Shortcut::Reload => {
                 let id = self.active_with_webview(state)?;
@@ -260,6 +290,44 @@ mod tests {
             Some(UiShortcut::Activated(f.ids[0]))
         );
         assert_eq!(run(&mut f, Shortcut::NthWorkspace(3)), None);
+    }
+
+    #[test]
+    fn activating_a_service_moves_the_rail_to_its_workspace() {
+        let mut f = fixture();
+        let two = f.state.read_config().workspaces[1].id;
+        let one = f.state.read_config().workspaces[0].id;
+        assert_eq!(f.state.active_workspace(), Some(one));
+        // A toast click, quick switcher pick or link rule activates a service directly.
+        f.manager.activate(&f.state, f.ids[3], no_sink());
+        assert_eq!(f.state.active_workspace(), Some(two));
+    }
+
+    #[test]
+    fn switching_to_an_empty_workspace_clears_the_service_area() {
+        let mut f = fixture();
+        let empty = f
+            .state
+            .write_config(|c| pingilot_core::workspace::add_workspace(c, "Empty", None))
+            .expect("add");
+        assert_eq!(
+            f.manager.switch_workspace(&f.state, empty, no_sink()),
+            Ok(None)
+        );
+        assert_eq!(f.state.active_workspace(), Some(empty));
+        assert_eq!(f.state.active(), None);
+        assert_eq!(f.manager.active, None);
+        assert_eq!(f.state.lifecycle(f.ids[0]), Lifecycle::Background);
+        // Ctrl+Alt+1 brings the first workspace back.
+        assert_eq!(
+            run(&mut f, Shortcut::NthWorkspace(1)),
+            Some(UiShortcut::Activated(f.ids[0]))
+        );
+        assert_eq!(
+            f.manager
+                .switch_workspace(&f.state, uuid::Uuid::now_v7(), no_sink()),
+            Err("no such workspace".to_string())
+        );
     }
 
     #[test]

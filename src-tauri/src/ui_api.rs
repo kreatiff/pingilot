@@ -73,6 +73,7 @@ pub fn app_info() -> AppInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ServiceSummary {
     pub id: ServiceId,
+    pub workspace_id: pingilot_core::WorkspaceId,
     pub recipe_id: String,
     pub name: String,
     pub state: Lifecycle,
@@ -170,42 +171,248 @@ pub struct RecipeSummary {
     pub has_custom_url: bool,
 }
 
-/// Plain read from `AppState`, which is `Send + Sync` and safe from any
-/// thread — no need to reach the UI-thread-only `ServiceManager` for this.
+/// The services of one workspace, in rail order.
+fn services_of(
+    state: &AppState,
+    workspace: &Workspace,
+    active: Option<ServiceId>,
+) -> Vec<ServiceSummary> {
+    let config = state.read_config();
+    workspace
+        .service_ids
+        .iter()
+        .filter_map(|id| config.services.iter().find(|s| s.id == *id))
+        .map(|svc| summarize_service(state, svc, workspace.id, active))
+        .collect()
+}
+
+/// The active workspace's services, in rail order. Plain read from `AppState`,
+/// which is `Send + Sync` and safe from any thread — no need to reach the
+/// UI-thread-only `ServiceManager` for this.
 #[tauri::command]
 pub fn list_services(state: State<'_, AppState>) -> Vec<ServiceSummary> {
     let active = state.active();
-    let ordered: Vec<ServiceConfig> = {
-        let config = state.read_config();
-        let Some(workspace) = config.workspaces.first() else {
-            return config
-                .services
-                .iter()
-                .map(|svc| summarize_service(&state, svc, active))
-                .collect();
-        };
-        let mut out = Vec::with_capacity(config.services.len());
-        for id in &workspace.service_ids {
-            if let Some(svc) = config.services.iter().find(|s| s.id == *id) {
-                out.push(svc.clone());
-            }
-        }
-        for svc in &config.services {
-            if !workspace.service_ids.contains(&svc.id) {
-                out.push(svc.clone());
-            }
-        }
-        out
+    let Some(ws_id) = state.active_workspace() else {
+        return Vec::new();
     };
-    ordered
+    let workspace = state
+        .read_config()
+        .workspaces
         .iter()
-        .map(|svc| summarize_service(&state, svc, active))
+        .find(|w| w.id == ws_id)
+        .cloned();
+    workspace.map_or_else(Vec::new, |ws| services_of(&state, &ws, active))
+}
+
+/// Every service of every workspace (workspace order, then rail order): the
+/// quick switcher searches all of them.
+#[tauri::command]
+pub fn list_all_services(state: State<'_, AppState>) -> Vec<ServiceSummary> {
+    let active = state.active();
+    let workspaces = state.read_config().workspaces.clone();
+    workspaces
+        .iter()
+        .flat_map(|ws| services_of(&state, ws, active))
         .collect()
+}
+
+/// A workspace as the workspace chip and dropdown see it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSummary {
+    pub id: pingilot_core::WorkspaceId,
+    pub name: String,
+    pub icon: Option<String>,
+    /// Rasterised logo or picture (data URL); wins over `icon`.
+    pub image: Option<String>,
+    /// Chip background as `#rrggbb`.
+    pub color: Option<String>,
+    pub service_count: usize,
+    pub enabled_count: usize,
+    pub unread_direct: u32,
+    pub unread_indirect: u32,
+    pub is_active: bool,
+}
+
+fn summarize_workspace(
+    state: &AppState,
+    ws: &Workspace,
+    active: Option<pingilot_core::WorkspaceId>,
+) -> WorkspaceSummary {
+    let config = state.read_config();
+    let mut summary = WorkspaceSummary {
+        id: ws.id,
+        name: ws.name.clone(),
+        icon: ws.icon.clone(),
+        image: ws.image.clone(),
+        color: ws.color.clone(),
+        service_count: 0,
+        enabled_count: 0,
+        unread_direct: 0,
+        unread_indirect: 0,
+        is_active: active == Some(ws.id),
+    };
+    for svc in ws
+        .service_ids
+        .iter()
+        .filter_map(|id| config.services.iter().find(|s| s.id == *id))
+    {
+        summary.service_count += 1;
+        if svc.enabled {
+            summary.enabled_count += 1;
+            let visible = state.runtime(svc.id).unread.visible(&svc.badges);
+            summary.unread_direct = summary.unread_direct.saturating_add(visible.direct);
+            summary.unread_indirect = summary.unread_indirect.saturating_add(visible.indirect);
+        }
+    }
+    summary
+}
+
+#[tauri::command]
+pub fn list_workspaces(state: State<'_, AppState>) -> Vec<WorkspaceSummary> {
+    let active = state.active_workspace();
+    let workspaces = state.read_config().workspaces.clone();
+    workspaces
+        .iter()
+        .map(|ws| summarize_workspace(&state, ws, active))
+        .collect()
+}
+
+#[tauri::command]
+pub fn add_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    icon: Option<String>,
+    image: Option<String>,
+    color: Option<String>,
+) -> Result<pingilot_core::WorkspaceId, String> {
+    // Validate the look first so a bad one cannot leave a half-made workspace.
+    let (image, color) =
+        pingilot_core::workspace::clean_look(image, color).map_err(|err| err.to_string())?;
+    let id = state
+        .write_config(|config| {
+            let id = pingilot_core::workspace::add_workspace(config, &name, icon.as_deref())?;
+            pingilot_core::workspace::set_workspace_look(config, id, image, color)?;
+            Ok::<_, pingilot_core::workspace::WorkspaceError>(id)
+        })
+        .map_err(|err| err.to_string())?;
+    let _ = app.emit("workspaces-changed", ());
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn update_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: pingilot_core::WorkspaceId,
+    name: String,
+    icon: Option<String>,
+    image: Option<String>,
+    color: Option<String>,
+) -> Result<(), String> {
+    let (image, color) =
+        pingilot_core::workspace::clean_look(image, color).map_err(|err| err.to_string())?;
+    state
+        .write_config(|config| {
+            pingilot_core::workspace::update_workspace(config, id, &name, icon.as_deref())?;
+            pingilot_core::workspace::set_workspace_look(config, id, image, color)
+        })
+        .map_err(|err| err.to_string())?;
+    let _ = app.emit("workspaces-changed", ());
+    Ok(())
+}
+
+/// Remove a workspace; its services move to a neighbour. Returns the workspace that
+/// received them.
+#[tauri::command]
+pub fn remove_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: pingilot_core::WorkspaceId,
+) -> Result<pingilot_core::WorkspaceId, String> {
+    let was_active = state.active_workspace() == Some(id);
+    let received = state
+        .write_config(|config| pingilot_core::workspace::remove_workspace(config, id))
+        .map_err(|err| err.to_string())?;
+    if was_active {
+        state.set_active_workspace(received);
+    }
+    let _ = app.emit("workspaces-changed", ());
+    Ok(received)
+}
+
+#[tauri::command]
+pub fn reorder_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: pingilot_core::WorkspaceId,
+    new_index: usize,
+) -> Result<(), String> {
+    state
+        .write_config(|config| pingilot_core::workspace::reorder_workspace(config, id, new_index))
+        .map_err(|err| err.to_string())?;
+    let _ = app.emit("workspaces-changed", ());
+    Ok(())
+}
+
+/// Show another workspace: activates its last active service, or empties the service
+/// area when it has none. Returns the service that will be showing.
+#[tauri::command]
+pub async fn switch_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: pingilot_core::WorkspaceId,
+) -> Result<Option<ServiceId>, String> {
+    let target = {
+        let config = state.read_config();
+        if !config.workspaces.iter().any(|w| w.id == id) {
+            return Err("no such workspace".into());
+        }
+        pingilot_core::workspace::initial_service(&config, id)
+    };
+    #[cfg(windows)]
+    {
+        let for_main_thread = app.clone();
+        app.run_on_main_thread(move || {
+            if let Err(err) =
+                crate::services::manager::runtime::switch_workspace(&for_main_thread, id)
+            {
+                tracing::warn!(%err, "switch_workspace failed");
+            }
+            let _ = for_main_thread.emit("workspaces-changed", ());
+            if let Some(service) = target {
+                let _ = for_main_thread.emit("service-activated", service);
+            }
+        })
+        .map_err(|err| err.to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
+        state.set_active_workspace(id);
+        let _ = app;
+    }
+    Ok(target)
+}
+
+/// Move a service to another workspace (or reposition it in the same one). When it is
+/// the service on screen, the rail follows it.
+#[tauri::command]
+pub fn move_service_to_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    service_id: ServiceId,
+    workspace_id: pingilot_core::WorkspaceId,
+    index: Option<usize>,
+) -> Result<(), String> {
+    let _ = state;
+    crate::service_menu::move_to_workspace(&app, service_id, workspace_id, index)
 }
 
 fn summarize_service(
     state: &AppState,
     svc: &ServiceConfig,
+    workspace_id: pingilot_core::WorkspaceId,
     active: Option<ServiceId>,
 ) -> ServiceSummary {
     let rt = state.runtime(svc.id);
@@ -216,6 +423,7 @@ fn summarize_service(
     };
     ServiceSummary {
         id: svc.id,
+        workspace_id,
         recipe_id: svc.recipe_id.clone(),
         name: svc.name.clone(),
         state: rt.state,
@@ -262,6 +470,8 @@ struct NewServiceParams {
     team_id: Option<String>,
     custom_url: Option<String>,
     notifications_enabled: bool,
+    /// Where the service goes; `None` means the workspace being shown.
+    workspace_id: Option<pingilot_core::WorkspaceId>,
 }
 
 fn validate_http_url(raw: &str) -> Result<String, String> {
@@ -327,9 +537,18 @@ fn create_service(
     service.resources = default_resources;
 
     let id = service.id;
+    let target = params.workspace_id.or_else(|| state.active_workspace());
     state.write_config(|config| {
+        if let Some(ws) = target
+            && !config.workspaces.iter().any(|w| w.id == ws)
+        {
+            return Err("no such workspace".to_string());
+        }
         config.services.push(service);
-        match config.workspaces.first_mut() {
+        let index = target
+            .and_then(|ws| config.workspaces.iter().position(|w| w.id == ws))
+            .unwrap_or(0);
+        match config.workspaces.get_mut(index) {
             Some(workspace) => workspace.service_ids.push(id),
             None => {
                 let mut workspace = Workspace::new("Home");
@@ -337,7 +556,8 @@ fn create_service(
                 config.workspaces.push(workspace);
             }
         }
-    });
+        Ok(())
+    })?;
     state.set_lifecycle(id, Lifecycle::Unloaded);
 
     let _ = app.emit("service-added", id);
@@ -348,6 +568,7 @@ fn create_service(
 /// Doesn't create a webview itself — that happens when activated — so it
 /// cannot deadlock WebView2 and stays a plain synchronous command.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // one argument per Add Service form field
 pub fn add_service(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -356,6 +577,7 @@ pub fn add_service(
     team_id: Option<String>,
     custom_url: Option<String>,
     notifications_enabled: Option<bool>,
+    workspace_id: Option<pingilot_core::WorkspaceId>,
 ) -> Result<ServiceId, String> {
     create_service(
         &app,
@@ -366,6 +588,7 @@ pub fn add_service(
             team_id,
             custom_url,
             notifications_enabled: notifications_enabled.unwrap_or(true),
+            workspace_id,
         },
     )
 }
@@ -387,6 +610,7 @@ pub fn add_custom_service(
             team_id: None,
             custom_url: Some(url),
             notifications_enabled: true,
+            workspace_id: None,
         },
     )
 }
@@ -777,6 +1001,41 @@ pub fn get_service_settings(
     })
 }
 
+/// Longest service name the settings screen accepts (the same limit as workspace names).
+const MAX_SERVICE_NAME_CHARS: usize = 50;
+
+/// Trim a service name and reject an empty or over-long one.
+fn validated_service_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the service a name.".into());
+    }
+    if name.chars().count() > MAX_SERVICE_NAME_CHARS {
+        return Err(format!(
+            "A service name can have at most {MAX_SERVICE_NAME_CHARS} characters."
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+/// Rename a service. The rail, tooltips and window title follow.
+#[tauri::command]
+pub async fn rename_service(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: ServiceId,
+    name: String,
+) -> Result<(), String> {
+    let name = validated_service_name(&name)?;
+    if !state.set_service_name(id, name) {
+        return Err(format!("unknown service: {id}"));
+    }
+    let _ = app.emit("service-state-changed", id);
+    let for_main = app.clone();
+    app.run_on_main_thread(move || crate::badges::sync_shell_badges(&for_main))
+        .map_err(|err| err.to_string())
+}
+
 /// Show or hide a service's unread count and dot. Hidden services also drop out of the
 /// taskbar, tray and window-title totals (`Unread::visible` zeroes them).
 #[tauri::command]
@@ -795,7 +1054,10 @@ pub async fn update_service_badge(
         cfg.services
             .iter()
             .find(|s| s.id == id)
-            .map(|svc| summarize_service(&state, svc, active))
+            .map(|svc| {
+                let ws = pingilot_core::workspace::workspace_of(&cfg, svc.id).unwrap_or_default();
+                summarize_service(&state, svc, ws, active)
+            })
             .ok_or_else(|| format!("unknown service: {id}"))?
     };
     let _ = app.emit("service-state-changed", id);
@@ -837,7 +1099,10 @@ pub async fn update_service_notifications(
         cfg.services
             .iter()
             .find(|s| s.id == id)
-            .map(|svc| summarize_service(&state, svc, active))
+            .map(|svc| {
+                let ws = pingilot_core::workspace::workspace_of(&cfg, svc.id).unwrap_or_default();
+                summarize_service(&state, svc, ws, active)
+            })
             .ok_or_else(|| format!("unknown service: {id}"))?
     };
     let _ = app.emit("service-state-changed", id);
@@ -934,5 +1199,25 @@ pub async fn simulate_toast_click(app: AppHandle, toast_id: u64) -> Result<(), S
     {
         let _ = (app, toast_id);
         Err("toasts are Windows-only".into())
+    }
+}
+
+#[cfg(test)]
+mod service_name_tests {
+    use super::validated_service_name;
+
+    #[test]
+    fn trims_and_accepts_a_normal_name() {
+        assert_eq!(
+            validated_service_name("  Gmail Work ").as_deref(),
+            Ok("Gmail Work")
+        );
+    }
+
+    #[test]
+    fn rejects_empty_and_over_long_names() {
+        assert!(validated_service_name("   ").is_err());
+        assert!(validated_service_name(&"x".repeat(51)).is_err());
+        assert!(validated_service_name(&"x".repeat(50)).is_ok());
     }
 }

@@ -1,0 +1,608 @@
+/* Shared look of the settings screens (global settings). Mirrors the service settings screen. */
+.gs-screen {
+  position: fixed;
+  z-index: 21;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  left: var(--rail-width);
+  display: flex;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+  outline: none;
+}
+.gs-screen button,
+.gs-screen select,
+.gs-screen input {
+  font: inherit;
+}
+.gs-screen svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---- Left nav ---- */
+.gs-nav {
+  width: 280px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 12px 14px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  background: var(--rail-bg);
+}
+.gs-back {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 4px 8px 4px 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.gs-back:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.gs-back svg {
+  width: 16px;
+  height: 16px;
+}
+.gs-affixed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.gs-affixed .gs-input {
+  flex: 1;
+  min-width: 0;
+}
+.gs-affix {
+  color: var(--muted);
+  font-size: 13px;
+}
+.gs-who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 6px;
+}
+.gs-who-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.gs-who-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 16px;
+  font-weight: 650;
+}
+.gs-who-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.gs-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.gs-tab {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.gs-tab:hover {
+  background: var(--hover);
+}
+.gs-tab.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.gs-tab svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+.gs-tab.selected svg {
+  color: var(--text);
+}
+.gs-tab-label {
+  flex: 1;
+  font-weight: 600;
+}
+.gs-foot {
+  margin: auto 6px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ---- Pane ---- */
+.gs-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.gs-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px 32px;
+}
+.gs-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 780px;
+}
+.gs-head {
+  padding-right: 36px;
+}
+.gs-head h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+}
+.gs-head p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+.gs-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 6px 20px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+}
+.gs-card:has(.gs-card-title),
+.gs-card:has(.gs-field) {
+  padding: 20px;
+}
+.gs-card-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+.gs-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.gs-note,
+.gs-help {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* Rows with a switch */
+.gs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 0;
+  cursor: pointer;
+}
+.gs-row.disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.gs-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.gs-row-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.gs-row-hint {
+  font-size: 13px;
+  color: var(--muted);
+}
+.gs-sub {
+  margin: 0 0 6px 24px;
+  border-top: 1px solid var(--border);
+}
+.gs-sub .gs-row + .gs-row {
+  border-top: 1px solid var(--border);
+}
+.gs-switch {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 46px;
+  height: 26px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--border-strong);
+  cursor: pointer;
+  transition: background var(--t);
+}
+.gs-switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--bg);
+  transition: transform var(--t);
+}
+.gs-switch:checked {
+  background: var(--accent);
+}
+.gs-switch:checked::after {
+  transform: translateX(20px);
+  background: var(--accent-ink);
+}
+.gs-switch:disabled {
+  cursor: default;
+}
+
+/* Fields */
+.gs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gs-field-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.gs-input,
+.gs-select {
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+}
+.gs-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+/* Appearance */
+.gs-tile {
+  --size: 36px;
+  flex: none;
+  width: var(--size);
+  height: var(--size);
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  padding: calc(var(--size) * 0.14);
+  border-radius: calc(var(--size) * 0.28);
+  background: var(--accent);
+  color: #fff;
+  font-size: calc(var(--size) * 0.42);
+  font-weight: 650;
+  overflow: hidden;
+}
+.gs-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.gs-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+.gs-seg {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--rail-bg);
+}
+.gs-seg button {
+  padding: 5px 14px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.gs-seg button.on {
+  background: var(--bg);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--border);
+}
+.gs-colour-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px 24px;
+}
+.gs-colors {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gs-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.gs-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.gs-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.gs-swatch.none {
+  background:
+    linear-gradient(135deg, transparent 45%, var(--muted) 45%, var(--muted) 55%, transparent 55%),
+    var(--bg);
+}
+.gs-swatch.auto {
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11px;
+}
+.gs-swatch.selected {
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent-strong);
+}
+.gs-swatch.custom {
+  position: relative;
+  display: block;
+  background: conic-gradient(#ef4444, #f2b544, #22c55e, #06b6d4, #8b5cf6, #ec4899, #ef4444);
+  overflow: hidden;
+}
+.gs-swatch.custom input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.gs-mode-panel {
+  min-width: 0;
+}
+.gs-upload {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.gs-upload .gs-help {
+  flex: 1 0 100%;
+}
+.gs-file {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
+}
+.gs-file input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.gs-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Permissions */
+.gs-perms {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.gs-perms li {
+  display: flex;
+  justify-content: space-between;
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+  text-transform: capitalize;
+}
+.gs-decision {
+  color: var(--ok);
+  text-transform: capitalize;
+}
+.gs-decision.deny {
+  color: var(--danger);
+}
+
+/* Footer */
+.gs-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 32px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+.gs-status {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.gs-status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.gs-status.dirty .gs-status-dot {
+  background: var(--accent);
+}
+.gs-error {
+  color: var(--danger);
+}
+.gs-ghost,
+.gs-save,
+.gs-danger-solid {
+  padding: 8px 18px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.gs-ghost {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+}
+.gs-ghost:hover:not(:disabled) {
+  background: var(--hover);
+}
+.gs-save {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.gs-danger-solid {
+  border: 1px solid var(--danger-solid);
+  background: var(--danger-solid);
+  color: #fff;
+}
+.gs-screen button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.gs-close {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  z-index: 3;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.gs-close svg {
+  width: 18px;
+  height: 18px;
+}
+.gs-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+
+.gs-screen button:focus-visible,
+.gs-screen select:focus-visible,
+.gs-input:focus-visible,
+.gs-switch:focus-visible,
+.gs-swatch.custom:focus-within,
+.gs-file:focus-within {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+/* Extras for the global settings screen. */
+.gs-inline {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.gs-inline .gs-input,
+.gs-inline .gs-select {
+  flex: 1;
+  min-width: 0;
+}
+.gs-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.gs-meta-path {
+  word-break: break-all;
+}
+.gs-recipes {
+  margin: 0;
+}
+.gs-recipe-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.gs-recipe-name img {
+  width: 22px;
+  height: 22px;
+}
+.gs-table-wrap {
+  overflow-x: auto;
+}
+.gs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.gs-table th,
+.gs-table td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+.gs-table th {
+  color: var(--muted);
+  font-weight: 600;
+}
+.gs-pre {
+  max-height: 320px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--rail-bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  white-space: pre-wrap;
+}

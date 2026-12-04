@@ -6,6 +6,7 @@
 use uuid::Uuid;
 
 use crate::ServiceId;
+use crate::appearance::{AppearanceError, clean_color, clean_image};
 use crate::config::{Config, Workspace};
 
 /// Name of the workspace created when none exists.
@@ -21,7 +22,20 @@ pub enum WorkspaceError {
     EmptyName,
     #[error("the last workspace cannot be removed")]
     LastWorkspace,
+    #[error("a workspace name must be {MAX_NAME_CHARS} characters or fewer")]
+    NameTooLong,
+    #[error("choose a single emoji as the icon")]
+    InvalidIcon,
+    #[error("at most {MAX_WORKSPACES} workspaces are allowed")]
+    TooMany,
+    #[error(transparent)]
+    Look(#[from] AppearanceError),
 }
+
+/// Longest workspace name, in characters.
+pub const MAX_NAME_CHARS: usize = 50;
+/// Most workspaces a config may hold.
+pub const MAX_WORKSPACES: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -41,8 +55,82 @@ fn clean_name(name: &str) -> Result<String, WorkspaceError> {
     let name = name.trim();
     if name.is_empty() {
         Err(WorkspaceError::EmptyName)
+    } else if name.chars().count() > MAX_NAME_CHARS {
+        Err(WorkspaceError::NameTooLong)
     } else {
         Ok(name.to_owned())
+    }
+}
+
+/// Emoji code points a workspace icon may be built from (pictographs and symbols).
+fn is_emoji_base(c: char) -> bool {
+    !is_regional_indicator(c)
+        && !is_emoji_modifier(c)
+        && matches!(u32::from(c),
+        0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139
+        | 0x2190..=0x21FF
+        | 0x231A..=0x23FF
+        | 0x24C2
+        | 0x25AA..=0x25FE
+        | 0x2600..=0x27BF
+        | 0x2900..=0x297F
+        | 0x2B00..=0x2BFF
+        | 0x3030 | 0x303D | 0x3297 | 0x3299
+        | 0x1F000..=0x1FAFF)
+}
+
+fn is_regional_indicator(c: char) -> bool {
+    matches!(u32::from(c), 0x1F1E6..=0x1F1FF)
+}
+
+/// Modifiers that attach to the previous emoji: variation selector, keycap,
+/// skin tones, and tag characters (subdivision flags).
+fn is_emoji_modifier(c: char) -> bool {
+    matches!(u32::from(c), 0xFE0F | 0x20E3 | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F)
+}
+
+/// Whether `icon` is one emoji: a base, optional modifiers, and further bases
+/// only when joined with U+200D, or a regional-indicator pair (a flag), or a
+/// keycap (`#`, `*`, a digit, then U+FE0F and U+20E3).
+fn is_single_emoji(icon: &str) -> bool {
+    let chars: Vec<char> = icon.chars().collect();
+    if chars.is_empty() || chars.len() > 16 {
+        return false;
+    }
+    if chars.len() >= 2
+        && (chars[0].is_ascii_digit() || matches!(chars[0], '#' | '*'))
+        && chars[1..]
+            .iter()
+            .all(|c| matches!(u32::from(*c), 0xFE0F | 0x20E3))
+        && chars.last() == Some(&'\u{20E3}')
+    {
+        return true;
+    }
+    if chars.len() == 2 && chars.iter().all(|c| is_regional_indicator(*c)) {
+        return true;
+    }
+    if !is_emoji_base(chars[0]) {
+        return false;
+    }
+    let mut joined = false;
+    for c in &chars[1..] {
+        if *c == '\u{200D}' {
+            joined = true;
+        } else if is_emoji_modifier(*c) || (is_emoji_base(*c) && joined) {
+            joined = false;
+        } else {
+            return false;
+        }
+    }
+    !joined
+}
+
+/// Trim an icon; empty means none; anything else must be one emoji.
+fn clean_icon(icon: Option<&str>) -> Result<Option<String>, WorkspaceError> {
+    match icon.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(icon) if is_single_emoji(icon) => Ok(Some(icon.to_owned())),
+        Some(_) => Err(WorkspaceError::InvalidIcon),
     }
 }
 
@@ -52,17 +140,58 @@ fn move_within<T>(list: &mut Vec<T>, from: usize, to: usize) {
     list.insert(to.min(list.len()), item);
 }
 
-pub fn add_workspace(config: &mut Config, name: &str) -> Result<Uuid, WorkspaceError> {
-    let ws = Workspace::new(clean_name(name)?);
+pub fn add_workspace(
+    config: &mut Config,
+    name: &str,
+    icon: Option<&str>,
+) -> Result<Uuid, WorkspaceError> {
+    let name = clean_name(name)?;
+    let icon = clean_icon(icon)?;
+    if config.workspaces.len() >= MAX_WORKSPACES {
+        return Err(WorkspaceError::TooMany);
+    }
+    let mut ws = Workspace::new(name);
+    ws.icon = icon;
     let id = ws.id;
     config.workspaces.push(ws);
     Ok(id)
 }
 
-pub fn rename_workspace(config: &mut Config, id: Uuid, name: &str) -> Result<(), WorkspaceError> {
+/// Change a workspace's name and icon together (`None` clears the icon).
+pub fn update_workspace(
+    config: &mut Config,
+    id: Uuid,
+    name: &str,
+    icon: Option<&str>,
+) -> Result<(), WorkspaceError> {
     let name = clean_name(name)?;
+    let icon = clean_icon(icon)?;
     let i = index_of(config, id)?;
     config.workspaces[i].name = name;
+    config.workspaces[i].icon = icon;
+    Ok(())
+}
+
+/// Check a workspace's picture and colour without touching a config, so a caller
+/// can reject bad input before it changes anything.
+pub fn clean_look(
+    image: Option<String>,
+    color: Option<String>,
+) -> Result<(Option<String>, Option<String>), WorkspaceError> {
+    Ok((clean_image(image)?, clean_color(color)?))
+}
+
+/// Set a workspace's picture (a rasterised logo or upload) and chip colour.
+pub fn set_workspace_look(
+    config: &mut Config,
+    id: Uuid,
+    image: Option<String>,
+    color: Option<String>,
+) -> Result<(), WorkspaceError> {
+    let (image, color) = clean_look(image, color)?;
+    let i = index_of(config, id)?;
+    config.workspaces[i].image = image;
+    config.workspaces[i].color = color;
     Ok(())
 }
 
@@ -284,8 +413,8 @@ mod tests {
             config.services.push(svc);
         }
         config.services[1].enabled = false;
-        let a_ws = add_workspace(&mut config, "A").unwrap();
-        let b_ws = add_workspace(&mut config, "B").unwrap();
+        let a_ws = add_workspace(&mut config, "A", None).unwrap();
+        let b_ws = add_workspace(&mut config, "B", None).unwrap();
         for id in &ids[..3] {
             assign_service(&mut config, *id, a_ws).unwrap();
         }
@@ -329,21 +458,91 @@ mod tests {
     #[test]
     fn add_and_rename_trim_and_reject_empty() {
         let mut config = Config::default();
-        let id = add_workspace(&mut config, "  Work  ").unwrap();
+        let id = add_workspace(&mut config, "  Work  ", None).unwrap();
         assert_eq!(config.workspaces[0].name, "Work");
         assert_eq!(
-            add_workspace(&mut config, "  "),
+            add_workspace(&mut config, "  ", None),
             Err(WorkspaceError::EmptyName)
         );
-        rename_workspace(&mut config, id, " Play ").unwrap();
+        update_workspace(&mut config, id, " Play ", None).unwrap();
         assert_eq!(config.workspaces[0].name, "Play");
         assert_eq!(
-            rename_workspace(&mut config, id, ""),
+            update_workspace(&mut config, id, "", None),
             Err(WorkspaceError::EmptyName)
         );
         assert_eq!(
-            rename_workspace(&mut config, Uuid::now_v7(), "x"),
+            update_workspace(&mut config, Uuid::now_v7(), "x", None),
             Err(WorkspaceError::WorkspaceNotFound)
+        );
+        let long = "x".repeat(MAX_NAME_CHARS + 1);
+        assert_eq!(
+            add_workspace(&mut config, &long, None),
+            Err(WorkspaceError::NameTooLong)
+        );
+        assert!(add_workspace(&mut config, &"x".repeat(MAX_NAME_CHARS), None).is_ok());
+    }
+
+    #[test]
+    fn icons_must_be_one_emoji() {
+        let mut config = Config::default();
+        for good in ["🏢", "🏠", "❤️", "👍🏽", "👩‍💻", "🇦🇺", "1️⃣", "🏴󠁧󠁢󠁥󠁮󠁧󠁿"]
+        {
+            assert!(
+                add_workspace(&mut config, "w", Some(good)).is_ok(),
+                "{good}"
+            );
+        }
+        for bad in ["a", "ab", "🏢🏠", "🏢a", "1", "\u{200D}", "👩\u{200D}", "🇦"] {
+            assert_eq!(
+                add_workspace(&mut config, "w", Some(bad)),
+                Err(WorkspaceError::InvalidIcon),
+                "{bad:?}"
+            );
+        }
+        let id = add_workspace(&mut config, "n", Some("  ")).unwrap();
+        let ws = config.workspaces.iter().find(|w| w.id == id).unwrap();
+        assert_eq!(ws.icon, None, "blank means no icon");
+        update_workspace(&mut config, id, "n", Some("🏠")).unwrap();
+        update_workspace(&mut config, id, "n", None).unwrap();
+        let ws = config.workspaces.iter().find(|w| w.id == id).unwrap();
+        assert_eq!(ws.icon, None, "update with None clears the icon");
+    }
+
+    #[test]
+    fn looks_are_validated_and_normalised() {
+        let mut config = Config::default();
+        let id = add_workspace(&mut config, "w", None).unwrap();
+        let png = "data:image/png;base64,iVBORw0KGgo=".to_owned();
+        set_workspace_look(&mut config, id, Some(png.clone()), Some("#ABC".into())).unwrap();
+        assert_eq!(config.workspaces[0].image.as_deref(), Some(png.as_str()));
+        assert_eq!(config.workspaces[0].color.as_deref(), Some("#aabbcc"));
+        assert!(matches!(
+            set_workspace_look(&mut config, id, None, Some("red".into())),
+            Err(WorkspaceError::Look(AppearanceError::BadColor))
+        ));
+        assert!(matches!(
+            set_workspace_look(&mut config, id, Some("https://x/a.png".into()), None),
+            Err(WorkspaceError::Look(AppearanceError::BadImage))
+        ));
+        // A rejected change leaves the old look alone.
+        assert_eq!(config.workspaces[0].color.as_deref(), Some("#aabbcc"));
+        set_workspace_look(&mut config, id, None, None).unwrap();
+        assert_eq!(config.workspaces[0].image, None);
+        assert!(matches!(
+            set_workspace_look(&mut config, Uuid::now_v7(), None, None),
+            Err(WorkspaceError::WorkspaceNotFound)
+        ));
+    }
+
+    #[test]
+    fn workspaces_are_capped() {
+        let mut config = Config::default();
+        for i in 0..MAX_WORKSPACES {
+            add_workspace(&mut config, &format!("w{i}"), None).unwrap();
+        }
+        assert_eq!(
+            add_workspace(&mut config, "one more", None),
+            Err(WorkspaceError::TooMany)
         );
     }
 
@@ -371,7 +570,7 @@ mod tests {
     #[test]
     fn the_last_workspace_cannot_be_removed() {
         let mut config = Config::default();
-        let id = add_workspace(&mut config, "Only").unwrap();
+        let id = add_workspace(&mut config, "Only", None).unwrap();
         assert_eq!(
             remove_workspace(&mut config, id),
             Err(WorkspaceError::LastWorkspace)

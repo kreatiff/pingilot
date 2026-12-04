@@ -47,6 +47,7 @@ export type { Appearance };
 
 export interface ServiceSummary {
   id: string;
+  workspaceId: string;
   recipeId: string;
   name: string;
   state: ServiceLifecycle;
@@ -93,6 +94,30 @@ export interface AddServiceInput {
   teamId?: string | null;
   customUrl?: string | null;
   notificationsEnabled?: boolean;
+  /** Defaults to the workspace being shown. */
+  workspaceId?: string | null;
+}
+
+/** How a workspace looks: a picture (a picked icon or logo) and a chip colour. */
+export interface WorkspaceLook {
+  image: string | null;
+  color: string | null;
+}
+
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  /** A single emoji, or null for the first-letter fallback. */
+  icon: string | null;
+  /** Rasterised logo or picture (PNG data URL); wins over `icon`. */
+  image: string | null;
+  /** Chip background as `#rrggbb`, or null for the generated colour. */
+  color: string | null;
+  serviceCount: number;
+  enabledCount: number;
+  unreadDirect: number;
+  unreadIndirect: number;
+  isActive: boolean;
 }
 
 export interface DndSchedule {
@@ -160,6 +185,67 @@ export async function listServices(): Promise<ServiceSummary[]> {
   }
 }
 
+/** Every service in every workspace (the quick switcher searches all of them). */
+export async function listAllServices(): Promise<ServiceSummary[]> {
+  try {
+    return await invoke<ServiceSummary[]>('list_all_services');
+  } catch {
+    return [];
+  }
+}
+
+export async function listWorkspaces(): Promise<WorkspaceSummary[]> {
+  try {
+    return await invoke<WorkspaceSummary[]>('list_workspaces');
+  } catch {
+    return [];
+  }
+}
+
+/** Rejects with a message the UI can show (empty name, bad icon, too many). */
+export async function addWorkspace(name: string, look: WorkspaceLook): Promise<string> {
+  return invoke<string>('add_workspace', { name, ...look });
+}
+
+export async function updateWorkspace(
+  id: string,
+  name: string,
+  look: WorkspaceLook,
+): Promise<void> {
+  await invoke('update_workspace', { id, name, ...look });
+}
+
+/** Returns the id of the workspace that received the removed one's services. */
+export async function removeWorkspace(id: string): Promise<string> {
+  return invoke<string>('remove_workspace', { id });
+}
+
+export async function reorderWorkspace(id: string, newIndex: number): Promise<void> {
+  await invoke('reorder_workspace', { id, newIndex });
+}
+
+/** Returns the service that will be showing, or null for an empty workspace. */
+export async function switchWorkspace(id: string): Promise<string | null> {
+  return invoke<string | null>('switch_workspace', { id });
+}
+
+export async function moveServiceToWorkspace(
+  serviceId: string,
+  workspaceId: string,
+  index?: number,
+): Promise<void> {
+  await invoke('move_service_to_workspace', {
+    serviceId,
+    workspaceId,
+    index: index ?? null,
+  });
+}
+
+/** Workspaces were added, renamed, reordered, removed or switched. */
+export async function onWorkspacesChanged(handler: () => void): Promise<UnlistenFn> {
+  return listen('workspaces-changed', () => handler());
+}
+
 export async function listRecipes(): Promise<RecipeSummary[]> {
   try {
     return await invoke<RecipeSummary[]>('list_recipes');
@@ -175,6 +261,7 @@ export async function addService(input: AddServiceInput): Promise<string> {
     teamId: input.teamId ?? null,
     customUrl: input.customUrl ?? null,
     notificationsEnabled: input.notificationsEnabled ?? true,
+    workspaceId: input.workspaceId ?? null,
   });
 }
 
@@ -231,6 +318,10 @@ export async function updateServiceNotifications(
   prefs: NotificationPrefs,
 ): Promise<ServiceSummary> {
   return invoke<ServiceSummary>('update_service_notifications', { id, prefs });
+}
+
+export async function renameService(id: string, name: string): Promise<void> {
+  await invoke('rename_service', { id, name });
 }
 
 export async function updateServiceBadge(id: string, show: boolean): Promise<ServiceSummary> {
@@ -587,9 +678,31 @@ export async function quitApp(): Promise<void> {
   await invoke('quit_app');
 }
 
-/** Move the config file; a null path goes back to the default location. */
-export async function setConfigLocation(path: string | null): Promise<ConfigLocation> {
-  return invoke<ConfigLocation>('set_config_location', { path });
+/** What to do when the chosen location already holds a file. */
+export type ConfigConflict = 'use_existing' | 'replace_with_current';
+
+/** What is at a candidate config location (a null path is the default one). */
+export interface ConfigTarget {
+  exists: boolean;
+  /** Services in the existing file, when it is a usable config. */
+  services: number | null;
+  /** Why the existing file cannot be switched to (it can still be replaced). */
+  problem: string | null;
+}
+
+export async function inspectConfigTarget(path: string | null): Promise<ConfigTarget> {
+  return invoke<ConfigTarget>('inspect_config_target', { path });
+}
+
+/**
+ * Move the config file; a null path goes back to the default location. A file already there is
+ * left alone unless `conflict` says what to do. `use_existing` restarts the app.
+ */
+export async function setConfigLocation(
+  path: string | null,
+  conflict: ConfigConflict | null = null,
+): Promise<ConfigLocation> {
+  return invoke<ConfigLocation>('set_config_location', { path, conflict });
 }
 
 export async function onConfigChangedOnDisk(handler: () => void): Promise<UnlistenFn> {

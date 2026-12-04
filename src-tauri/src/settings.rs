@@ -144,6 +144,40 @@ pub fn requote_legacy_autostart(app: &AppHandle) {
     let _ = app;
 }
 
+/// "Start with Windows" stores whichever program turned it on, so after enabling it in a dev
+/// build (or before reinstalling elsewhere) sign-in kept starting that other copy. When this is
+/// the installed copy and the setting is on, re-point an entry that starts another copy to this
+/// one. Dev builds never claim it. Failures are logged and never block startup.
+pub fn claim_autostart(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        use pingilot_core::autostart;
+
+        if !app.state::<AppState>().read_config().settings.autostart {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        if !autostart::is_installed_copy(&exe) {
+            return;
+        }
+        let registry = pingilot_win::run_key::RegistryRunKey::current_user();
+        match autostart::claim(
+            &registry,
+            &autostart_name(app),
+            &exe,
+            &[autostart::MINIMIZED_ARG],
+        ) {
+            Ok(true) => tracing::info!("pointed start-with-Windows at the installed copy"),
+            Ok(false) => {}
+            Err(err) => tracing::warn!(%err, "could not update the start-with-Windows entry"),
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
 /// Window theme (drives the sidebar's `prefers-color-scheme`) and every live
 /// service's profile.
 pub fn apply_theme(app: &AppHandle, theme: Theme) {
