@@ -38,3 +38,14 @@ Run `pnpm tauri dev` on Windows with at least three workspaces, one empty, one w
 - [ ] Opening a service's settings shows a General tab with Name and Workspace.
 - [ ] Renaming and Save changes updates the rail tooltip and window title; an empty name is refused.
 - [ ] Changing the workspace and saving moves the service (the rail follows if it is the one on screen).
+
+## Global settings (same design as service settings)
+
+- Open Settings from the rail footer: left tab list with summaries, cards on the right, close button top right.
+- Change a switch on General: footer shows "Unsaved changes"; Discard reverts, Save changes persists (restart the app to confirm).
+- With unsaved edits, press Esc, click a rail service, or switch workspace: a "Discard changes?" prompt appears; Keep editing stays, Discard leaves.
+- Links: add and remove a rule, pick a download folder; both are only stored on Save.
+- Passwords: Detect op fills the path into the draft; Test connection works before saving.
+- Performance, Recipes (Open recipes folder), Diagnostics (Copy diagnostics) and About (Check for updates, licences) all work.
+- Change the global hotkey to one another app owns: after Save the warning appears under the field.
+- The Import review screen (File > Import) still looks as before.

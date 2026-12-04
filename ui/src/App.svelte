@@ -83,6 +83,7 @@
   } from './lib/api';
   import { formatBytes, formatDiagnostics, formatIdle } from './lib/diagnostics';
   import AddCatalog from './lib/AddCatalog.svelte';
+  import AppSettingsScreen from './lib/AppSettings.svelte';
   import ServiceSettingsScreen from './lib/ServiceSettings.svelte';
   import RailFolder from './lib/RailFolder.svelte';
   import RailServiceTile from './lib/RailServiceTile.svelte';
@@ -115,6 +116,7 @@
   let settingsService = $state<ServiceSettings | null>(null);
   // The two editor screens keep unsaved edits; these let App ask before replacing them.
   let serviceSettingsRef = $state<{ guarded: (action: () => void) => void } | undefined>();
+  let appSettingsRef = $state<{ guarded: (action: () => void) => void } | undefined>();
   let workspaceEditRef = $state<
     { guarded: (action: () => void) => void; show: (id: string) => void } | undefined
   >();
@@ -210,13 +212,9 @@
   let settings = $state<AppSettings | null>(null);
   let settingsTab = $state<(typeof SETTINGS_TABS)[number]['id']>('general');
   let settingsError = $state<string | null>(null);
-  let hotkeyText = $state('');
-  let hotkeyError = $state<string | null>(null);
 
   let removeTarget = $state<ServiceSummary | null>(null);
   let showQuitConfirm = $state(false);
-  let newRulePattern = $state('');
-  let newRuleService = $state('');
   let servicesEl = $state<HTMLElement | null>(null);
   let dragId = $state<string | null>(null);
   let dropIndex = $state<number | null>(null);
@@ -293,6 +291,7 @@
   function afterEditors(action: () => void) {
     if (settingsService && serviceSettingsRef) serviceSettingsRef.guarded(action);
     else if (workspaceEditId && workspaceEditRef) workspaceEditRef.guarded(action);
+    else if (showSettings && appSettingsRef) appSettingsRef.guarded(action);
     else action();
   }
 
@@ -559,7 +558,11 @@
       if (serviceSettingsRef) serviceSettingsRef.guarded(close);
       else close();
     } else if (showSwitcher) void toggleSwitcher(false);
-    else if (showSettings) void toggleSettings(false);
+    else if (showSettings) {
+      const close = () => void toggleSettings(false);
+      if (appSettingsRef) appSettingsRef.guarded(close);
+      else close();
+    }
     else if (showAddForm) {
       if (selectedRecipe !== null) selectedRecipe = null;
       else void toggleAddForm(false);
@@ -568,7 +571,6 @@
 
   async function toggleSettings(open: boolean) {
     settingsError = null;
-    hotkeyError = null;
     if (!open) {
       showSettings = false;
       await syncModalState();
@@ -582,83 +584,12 @@
     showSettings = true;
     try {
       settings = await getSettings();
-      hotkeyText = settings.global_hotkey ?? '';
-      hotkeyError = await getHotkeyStatus();
       await loadConfigLocation();
-      opPathText = settings?.onepassword.op_path ?? '';
       if (settingsTab === 'diagnostics') await selectSettingsTab('diagnostics');
     } catch (err) {
       settingsError = String(err);
     }
     await syncModalState();
-  }
-
-  /** Save the whole form; on failure show why and put the real values back. */
-  async function saveSettings() {
-    if (!settings) return;
-    settingsError = null;
-    try {
-      settings = await updateSettings($state.snapshot(settings) as AppSettings);
-      hotkeyText = settings.global_hotkey ?? '';
-    } catch (err) {
-      settingsError = String(err);
-      settings = await getSettings();
-      hotkeyText = settings.global_hotkey ?? '';
-    }
-  }
-
-  // ---- Settings > Passwords (1Password) ----------------------------------
-  let opPathText = $state('');
-  let opDetected = $state<OpDetect | null>(null);
-  let opBusy = $state(false);
-  let opMessage = $state<string | null>(null);
-
-  async function detectOp() {
-    if (!settings) return;
-    opBusy = true;
-    opMessage = null;
-    try {
-      const typed = opPathText.trim();
-      const detected = await opDetect(typed === '' ? null : typed);
-      opDetected = detected;
-      // Remember a typed path only once it is a working CLI.
-      if (detected.supported && typed !== (settings.onepassword.op_path ?? '')) {
-        settings.onepassword.op_path = typed === '' ? null : typed;
-        await saveSettings();
-      }
-      const only = detected.accounts.length === 1 ? detected.accounts[0] : undefined;
-      if (only && settings && !settings.onepassword.account_id) {
-        settings.onepassword.account_id = only.id;
-        await saveSettings();
-      }
-    } catch (err) {
-      opMessage = String(err);
-    } finally {
-      opBusy = false;
-    }
-  }
-
-  async function testOp() {
-    opBusy = true;
-    opMessage = 'Waiting for 1Password (approve with Windows Hello if asked)...';
-    try {
-      const count = await opTestConnection();
-      opMessage = `Connected: ${count} login${count === 1 ? '' : 's'} found.`;
-    } catch (err) {
-      opMessage = String(err);
-    } finally {
-      opBusy = false;
-    }
-  }
-
-  async function saveHotkey() {
-    if (!settings) return;
-    settings.global_hotkey = hotkeyText.trim() === '' ? null : hotkeyText;
-    hotkeyError = null;
-    await saveSettings();
-    // Shown next to the field, not twice.
-    hotkeyError = settingsError;
-    settingsError = null;
   }
 
   let licensesText = $state<string | null>(null);
@@ -702,41 +633,6 @@
     } catch (err) {
       modalError = String(err);
     }
-  }
-
-  // ---- Settings > Links and downloads ---------------------------------------
-  async function addLinkRule() {
-    if (!settings) return;
-    const pattern = newRulePattern.trim();
-    const serviceId = newRuleService || services[0]?.id;
-    if (!pattern || !serviceId) return;
-    settings.link_rules = [...settings.link_rules, { pattern, service_id: serviceId }];
-    await saveSettings();
-    if (!settingsError) newRulePattern = '';
-  }
-
-  async function removeLinkRule(index: number) {
-    if (!settings) return;
-    settings.link_rules = settings.link_rules.filter((_, i) => i !== index);
-    await saveSettings();
-  }
-
-  async function pickDownloadFolder() {
-    if (!settings) return;
-    try {
-      const dir = await chooseDownloadFolder();
-      if (!dir) return;
-      settings.downloads.dir = dir;
-      await saveSettings();
-    } catch (err) {
-      settingsError = String(err);
-    }
-  }
-
-  async function askForDownloadFolder() {
-    if (!settings) return;
-    settings.downloads.dir = null;
-    await saveSettings();
   }
 
   async function cancelRemove() {
@@ -1730,512 +1626,20 @@
       {/if}
     </div>
   {:else if showSettings && settings}
-    <div class="settings-screen" role="region" aria-label="Settings" data-testid="settings-dialog">
-      <button
-        type="button"
-        class="settings-close"
-        aria-label="Close settings"
-        onclick={() => toggleSettings(false)}
-      >✕</button>
-      <nav class="settings-nav" aria-label="Settings sections">
-        <div class="settings-nav-header">
-          <span>Settings</span>
-        </div>
-        <div role="tablist" aria-label="Settings sections">
-          {#each SETTINGS_TABS as tab (tab.id)}
-            <button
-              type="button"
-              role="tab"
-              class="settings-nav-item"
-              class:selected={settingsTab === tab.id}
-              aria-selected={settingsTab === tab.id}
-              data-testid={`settings-tab-${tab.id}`}
-              onclick={() => void selectSettingsTab(tab.id)}
-            >
-              {tab.label}
-            </button>
-          {/each}
-        </div>
-      </nav>
-      <div class="settings-pane" role="tabpanel">
-          {#if settingsTab === 'general'}
-            <label class="checkbox-row">
-              <input type="checkbox" bind:checked={settings.autostart} onchange={saveSettings} />
-              <span>Start with Windows</span>
-            </label>
-            <label class="checkbox-row">
-              <input
-                type="checkbox"
-                bind:checked={settings.start_minimized}
-                onchange={saveSettings}
-              />
-              <span>Start hidden in the tray when launched at sign-in</span>
-            </label>
-            <label class="checkbox-row">
-              <input type="checkbox" bind:checked={settings.close_to_tray} onchange={saveSettings} />
-              <span>Closing the window keeps Pingilot running in the tray</span>
-            </label>
-            <label class="checkbox-row">
-              <input
-                type="checkbox"
-                bind:checked={settings.hardware_acceleration}
-                onchange={saveSettings}
-                data-testid="hardware-acceleration"
-              />
-              <span>Use hardware acceleration (restart Pingilot to apply)</span>
-            </label>
-            <label class="checkbox-row">
-              <input
-                type="checkbox"
-                bind:checked={settings.media_keys}
-                onchange={saveSettings}
-                data-testid="media-keys"
-              />
-              <span>Let sites use the keyboard media keys (restart Pingilot to apply)</span>
-            </label>
-            <label class="checkbox-row">
-              <input
-                type="checkbox"
-                bind:checked={settings.show_in_taskbar}
-                onchange={saveSettings}
-                data-testid="show-in-taskbar"
-              />
-              <span>Show Pingilot in the taskbar (off = tray only)</span>
-            </label>
-            <label class="checkbox-row">
-              <input
-                type="checkbox"
-                bind:checked={settings.always_on_top}
-                onchange={saveSettings}
-                data-testid="always-on-top"
-              />
-              <span>Keep the window on top of other windows</span>
-            </label>
-            <label class="checkbox-row">
-              <input
-                type="checkbox"
-                bind:checked={settings.window_title_follows_service}
-                onchange={saveSettings}
-              />
-              <span>Show the active service in the window title</span>
-            </label>
-            <label class="checkbox-row">
-              <input
-                type="checkbox"
-                bind:checked={settings.confirm_quit}
-                onchange={saveSettings}
-                data-testid="confirm-quit"
-              />
-              <span>Ask before quitting with Ctrl+Q</span>
-            </label>
-            <div class="config-section" data-testid="downloads-section">
-              <h3>Downloads</h3>
-              <p class="meta" data-testid="download-dir">
-                {settings.downloads.dir ?? 'Ask where to save each file'}
-              </p>
-              <div class="actions config-actions">
-                <button type="button" data-testid="pick-download-dir" onclick={pickDownloadFolder}>
-                  Choose folder...
-                </button>
-                {#if settings.downloads.dir}
-                  <button type="button" onclick={askForDownloadFolder}>Ask every time</button>
-                {/if}
-              </div>
-              {#if settings.downloads.dir}
-                <label class="checkbox-row">
-                  <input
-                    type="checkbox"
-                    bind:checked={settings.downloads.open_folder_on_finish}
-                    onchange={saveSettings}
-                  />
-                  <span>Show the file in its folder when the download finishes</span>
-                </label>
-                <label class="checkbox-row">
-                  <input
-                    type="checkbox"
-                    bind:checked={settings.downloads.open_file_on_finish}
-                    onchange={saveSettings}
-                  />
-                  <span>Open the file when it finishes</span>
-                </label>
-                <p class="meta">
-                  Existing files are never overwritten. Only documents, images, audio, video and
-                  archives are opened automatically, never programs or scripts.
-                </p>
-              {/if}
-            </div>
-            <div class="config-section" data-testid="config-section">
-              <h3>Config file</h3>
-              {#if configLocation}
-                <p class="meta config-path" data-testid="config-path">{configLocation.path}</p>
-                {#if configLocation.warning}
-                  <p class="error">{configLocation.warning}</p>
-                {/if}
-                {#if configLocation.source === 'flag'}
-                  <p class="meta">Set by the --config option; start without it to change it here.</p>
-                {/if}
-              {/if}
-              <div class="actions config-actions">
-                <button type="button" data-testid="export-config" onclick={onExportConfig}>
-                  Export...
-                </button>
-                <button type="button" data-testid="import-config" onclick={onImportConfig}>
-                  Import...
-                </button>
-                <button
-                  type="button"
-                  data-testid="move-config"
-                  disabled={configLocation?.source === 'flag'}
-                  onclick={onMoveConfig}
-                >
-                  Move config file...
-                </button>
-                {#if configLocation && configLocation.source === 'pointer'}
-                  <button type="button" onclick={onResetConfigLocation}>Use default location</button>
-                {/if}
-              </div>
-              <label class="checkbox-row">
-                <input type="checkbox" bind:checked={exportMachine} />
-                <span>Include this computer's own settings in the export</span>
-              </label>
-              <p class="meta">
-                The file holds your services and settings, not your sign-ins, and is not encrypted:
-                it lists your service addresses. To sync, move the config file into a folder that
-                OneDrive, Dropbox or Syncthing already syncs.
-              </p>
-              {#if configNote}
-                <p class="meta" data-testid="config-note">{configNote}</p>
-              {/if}
-            </div>
-            <label class="field">
-              <span>Theme</span>
-              <select bind:value={settings.theme} onchange={saveSettings} data-testid="theme-select">
-                <option value="system">Match Windows</option>
-                <option value="light">Light</option>
-                <option value="dark">Dark</option>
-              </select>
-              <small>Also tells web pages which scheme you prefer.</small>
-            </label>
-            <label class="field">
-              <span>Show or hide Pingilot from anywhere</span>
-              <div class="inline">
-                <input
-                  type="text"
-                  placeholder="Off"
-                  bind:value={hotkeyText}
-                  onchange={saveHotkey}
-                  data-testid="hotkey-input"
-                />
-                {#if hotkeyText}
-                  <button
-                    type="button"
-                    onclick={() => {
-                      hotkeyText = '';
-                      void saveHotkey();
-                    }}
-                  >
-                    Clear
-                  </button>
-                {/if}
-              </div>
-              <small>For example Ctrl+Alt+Space. Needs Ctrl, Alt or Win.</small>
-              {#if hotkeyError}
-                <span class="error">{hotkeyError}</span>
-              {/if}
-            </label>
-          {:else if settingsTab === 'links'}
-            <label class="field">
-              <span>Pop-ups and links to other sites</span>
-              <select
-                bind:value={settings.default_links}
-                onchange={saveSettings}
-                data-testid="default-links"
-              >
-                <option value="default">Default: same-site pop-ups in Pingilot, other sites in your browser</option>
-                <option value="always_internal">Open everything in a Pingilot window</option>
-                <option value="always_external">Open everything in your browser</option>
-                <option value="block_popups">Block pop-up windows (other sites still open in your browser)</option>
-              </select>
-              <small>Sign-in pop-ups (Google, Microsoft, Okta...) always work.</small>
-            </label>
-            <div class="config-section" data-testid="link-rules">
-              <h3>Open links in a service</h3>
-              <p class="meta">
-                A link that would open in your browser opens in the chosen service instead. Use *
-                as a wildcard, for example https://*.slack.com or https://github.com/acme/*. The
-                first matching rule wins.
-              </p>
-              {#each settings.link_rules as rule, index (index)}
-                <div class="inline rule-row" data-testid="link-rule">
-                  <input
-                    type="text"
-                    bind:value={rule.pattern}
-                    onchange={saveSettings}
-                    aria-label="Link pattern"
-                  />
-                  <select bind:value={rule.service_id} onchange={saveSettings} aria-label="Service">
-                    {#each services as svc (svc.id)}
-                      <option value={svc.id}>{svc.name}</option>
-                    {/each}
-                  </select>
-                  <button type="button" onclick={() => removeLinkRule(index)}>Remove</button>
-                </div>
-              {/each}
-              {#if services.length > 0}
-                <div class="inline rule-row">
-                  <input
-                    type="text"
-                    placeholder="https://*.example.com"
-                    bind:value={newRulePattern}
-                    aria-label="New link pattern"
-                    data-testid="new-rule-pattern"
-                  />
-                  <select bind:value={newRuleService} aria-label="Service for the new rule">
-                    {#each services as svc (svc.id)}
-                      <option value={svc.id}>{svc.name}</option>
-                    {/each}
-                  </select>
-                  <button type="button" data-testid="add-rule" onclick={addLinkRule}>Add rule</button>
-                </div>
-              {:else}
-                <p class="meta">Add a service first.</p>
-              {/if}
-            </div>
-          {:else if settingsTab === 'notifications'}
-            <label class="checkbox-row">
-              <input type="checkbox" bind:checked={settings.flash_taskbar} onchange={saveSettings} />
-              <span>Flash the taskbar when a muted notification arrives</span>
-            </label>
-            <label class="field">
-              <span>Unread badge style</span>
-              <select bind:value={settings.badge_style} onchange={saveSettings}>
-                <option value="count">Number</option>
-                <option value="dot">Dot</option>
-              </select>
-            </label>
-            <p class="meta">
-              Do Not Disturb is the bell in the rail. Each service has its own notification options
-              in its settings.
-            </p>
-          {:else if settingsTab === 'passwords'}
-            <label class="checkbox-row">
-              <input
-                type="checkbox"
-                data-testid="op-enabled"
-                bind:checked={settings.onepassword.enabled}
-                onchange={saveSettings}
-              />
-              <span>Fill logins and one-time codes from 1Password</span>
-            </label>
-            <p class="meta">
-              Fills only when you ask: press Ctrl+\ in a service, or use the Fill button that
-              appears over a login page. It needs the 1Password CLI (<code>winget install
-              AgileBits.1Password.CLI</code>) and "Integrate with 1Password CLI" turned on under
-              Settings &gt; Developer in the 1Password app. Applies to pages loaded after you turn
-              it on; reload an open service to pick it up.
-            </p>
-            <div class="field">
-              <span>1Password CLI (op.exe)</span>
-              <div class="inline">
-                <input
-                  type="text"
-                  data-testid="op-path"
-                  placeholder="Found automatically"
-                  bind:value={opPathText}
-                />
-                <button type="button" data-testid="op-detect" disabled={opBusy} onclick={detectOp}>
-                  Find
-                </button>
-              </div>
-            </div>
-            {#if opDetected}
-              <p class="meta" data-testid="op-detected">
-                {#if opDetected.found}
-                  Found {opDetected.path}{opDetected.version ? `, version ${opDetected.version}` : ''}.
-                {:else}
-                  1Password CLI not found.
-                {/if}
-              </p>
-              {#if opDetected.advice}
-                <p class="error" data-testid="op-advice">{opDetected.advice}</p>
-              {/if}
-              {#if opDetected.accounts.length > 0}
-                <label class="field">
-                  <span>Account</span>
-                  <select
-                    data-testid="op-account"
-                    bind:value={settings.onepassword.account_id}
-                    onchange={saveSettings}
-                  >
-                    {#each opDetected.accounts as account (account.id)}
-                      <option value={account.id}>{account.email} ({account.url})</option>
-                    {/each}
-                  </select>
-                </label>
-              {/if}
-            {/if}
-            <div class="actions config-actions">
-              <button type="button" data-testid="op-test" disabled={opBusy} onclick={testOp}>
-                Test connection
-              </button>
-            </div>
-            {#if opMessage}
-              <p class="meta" data-testid="op-message">{opMessage}</p>
-            {/if}
-            <label class="checkbox-row">
-              <input
-                type="checkbox"
-                bind:checked={settings.onepassword.submit_after_fill}
-                onchange={saveSettings}
-              />
-              <span>Submit the form after filling (off by default)</span>
-            </label>
-            <p class="meta">
-              Passkeys need no setup here: on Windows 11 with the November 2025 update and the
-              Microsoft Store build of 1Password, set 1Password as the passkey provider under
-              Settings &gt; Accounts &gt; Passkeys &gt; Advanced options.
-            </p>
-          {:else if settingsTab === 'performance'}
-            <label class="checkbox-row">
-              <input
-                type="checkbox"
-                bind:checked={settings.sleep_enabled}
-                onchange={saveSettings}
-                data-testid="sleep-enabled"
-              />
-              <span>Put background services to sleep</span>
-            </label>
-            <small>
-              Off keeps every service running. A service can still use its own timers (right-click
-              it &gt; Settings). Battery saver and the memory limit are separate.
-            </small>
-            <label class="field">
-              <span>Suspend background services after (minutes)</span>
-              <input
-                type="number"
-                min="1"
-                max="1440"
-                bind:value={settings.suspend_after_min}
-                onchange={saveSettings}
-                disabled={!settings.sleep_enabled}
-                data-testid="suspend-input"
-              />
-            </label>
-            <label class="field">
-              <span>Unload suspended services after (minutes)</span>
-              <input
-                type="number"
-                min="1"
-                max="10080"
-                bind:value={settings.hibernate_after_min}
-                onchange={saveSettings}
-                disabled={!settings.sleep_enabled}
-              />
-            </label>
-            <label class="field">
-              <span>Battery saver</span>
-              <select bind:value={settings.battery_saver} onchange={saveSettings}>
-                <option value="off">Off</option>
-                <option value="on_battery">Only on battery</option>
-                <option value="on">Always</option>
-              </select>
-              <small>Puts services that need notifications to sleep in short cycles.</small>
-            </label>
-            <label class="field">
-              <span>Memory limit (MB, empty for none)</span>
-              <input
-                type="number"
-                min="256"
-                step="256"
-                placeholder="No limit"
-                bind:value={settings.memory_cap_mb}
-                onchange={saveSettings}
-              />
-              <small>Past this, the least recently used background services are unloaded.</small>
-            </label>
-          {:else if settingsTab === 'diagnostics'}
-            <div data-testid="diagnostics-panel">
-              <p class="meta">Memory is approximate: services can share a renderer process.</p>
-              <div class="diag-scroll">
-              <table class="diag-table">
-                <thead>
-                  <tr>
-                    <th>Service</th><th>State</th><th>Memory</th><th>Unread</th><th>Idle</th><th>Crashes</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each diagnostics as row (row.id)}
-                    <tr>
-                      <td>{services.find((s) => s.id === row.id)?.name ?? row.recipeId}</td>
-                      <td><span class="pill {row.state}">{row.state}</span></td>
-                      <td>{formatBytes(row.approxMemoryBytes)}</td>
-                      <td>{row.unread}</td>
-                      <td>{formatIdle(row.idleSecs)}</td>
-                      <td>{row.crashCount}</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-              </div>
-              {#if modalError}
-                <p class="error">{modalError}</p>
-              {/if}
-              <div class="actions">
-                <button type="button" class="primary" data-testid="copy-diagnostics" onclick={copyDiagnostics}>
-                  {copied ? 'Copied' : 'Copy diagnostics'}
-                </button>
-              </div>
-              <p class="meta">The copied text lists recipe types only, never names, URLs or page titles.</p>
-            </div>
-          {:else if settingsTab === 'recipes'}
-            <ul class="perm-list recipe-list">
-              {#each recipes as recipe (recipe.id)}
-                <li>
-                  <span class="recipe-name">
-                    <img src={svgDataUrl(recipe.iconSvg)} alt="" draggable="false" />
-                    {recipe.name}
-                  </span>
-                  <span class="perm-decision">{recipe.id}</span>
-                </li>
-              {/each}
-            </ul>
-            <div class="actions">
-              <button type="button" onclick={onOpenRecipes}>Open recipes folder</button>
-            </div>
-            <p class="meta">
-              Drop a recipe folder in there and restart to add your own services to the catalog.
-            </p>
-          {:else}
-            <div class="about">
-              <h3>Pingilot {info?.version ?? ''}</h3>
-              <p class="meta">A fast workspace browser for Windows, built with Tauri and WebView2.</p>
-              <p class="meta">
-                Bundled service recipes are adapted from the Ferdium project and used under the MIT
-                licence. Other third-party code is listed below.
-              </p>
-              <div class="actions">
-                <button type="button" data-testid="check-update" onclick={onCheckUpdate}>
-                  Check for updates
-                </button>
-                {#if updateCheckMessage}
-                  <span class="meta" role="status">{updateCheckMessage}</span>
-                {/if}
-              </div>
-              <div class="actions">
-                <button type="button" data-testid="show-licenses" onclick={toggleLicenses}>
-                  {licensesText === null ? 'Show third-party licences' : 'Hide third-party licences'}
-                </button>
-              </div>
-              {#if licensesText !== null}
-                <pre class="licenses" data-testid="licenses-text">{licensesText}</pre>
-              {/if}
-            </div>
-          {/if}
-      </div>
-      {#if settingsError}
-        <p class="error">{settingsError}</p>
-      {/if}
-    </div>
+    <AppSettingsScreen
+      bind:this={appSettingsRef}
+      initial={settings}
+      {services}
+      {recipes}
+      version={info?.version ?? null}
+      tab={settingsTab}
+      ontab={(id) => void selectSettingsTab(id)}
+      onclose={() => toggleSettings(false)}
+      onopenrecipes={onOpenRecipes}
+      {configSection}
+      {diagnosticsSection}
+      {aboutSection}
+    />
   {:else if unresponsiveService}
     <div class="add-dialog" role="alertdialog" aria-label="Not responding" data-testid="unresponsive-dialog">
       <div class="dialog-header">
@@ -2350,6 +1754,118 @@
     </main>
   {/if}
 </div>
+
+{#snippet configSection()}
+  <section class="gs-card" data-testid="config-section">
+    <h3 class="gs-card-title">Config file</h3>
+    {#if configLocation}
+      <p class="gs-help gs-meta-path" data-testid="config-path">{configLocation.path}</p>
+      {#if configLocation.warning}
+        <p class="gs-error">{configLocation.warning}</p>
+      {/if}
+      {#if configLocation.source === 'flag'}
+        <p class="gs-help">Set by the --config option; start without it to change it here.</p>
+      {/if}
+    {/if}
+    <div class="gs-actions">
+      <button type="button" class="gs-ghost" data-testid="export-config" onclick={onExportConfig}>Export...</button>
+      <button type="button" class="gs-ghost" data-testid="import-config" onclick={onImportConfig}>Import...</button>
+      <button
+        type="button"
+        class="gs-ghost"
+        data-testid="move-config"
+        disabled={configLocation?.source === 'flag'}
+        onclick={onMoveConfig}
+      >
+        Move config file...
+      </button>
+      {#if configLocation && configLocation.source === 'pointer'}
+        <button type="button" class="gs-ghost" onclick={onResetConfigLocation}>Use default location</button>
+      {/if}
+    </div>
+    <label class="gs-row">
+      <span class="gs-row-text">
+        <span class="gs-row-title">Include this computer's own settings</span>
+        <span class="gs-row-hint">In the export file.</span>
+      </span>
+      <input type="checkbox" role="switch" class="gs-switch" bind:checked={exportMachine} />
+    </label>
+    <p class="gs-help">
+      The file holds your services and settings, not your sign-ins, and is not encrypted: it lists
+      your service addresses. To sync, move the config file into a folder that OneDrive, Dropbox or
+      Syncthing already syncs.
+    </p>
+    {#if configNote}
+      <p class="gs-help" data-testid="config-note">{configNote}</p>
+    {/if}
+  </section>
+{/snippet}
+
+{#snippet diagnosticsSection()}
+  <section class="gs-card" data-testid="diagnostics-panel">
+    <p class="gs-help">Memory is approximate: services can share a renderer process.</p>
+    <div class="gs-table-wrap">
+      <table class="gs-table">
+        <thead>
+          <tr>
+            <th>Service</th><th>State</th><th>Memory</th><th>Unread</th><th>Idle</th><th>Crashes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each diagnostics as row (row.id)}
+            <tr>
+              <td>{services.find((s) => s.id === row.id)?.name ?? row.recipeId}</td>
+              <td>{row.state}</td>
+              <td>{formatBytes(row.approxMemoryBytes)}</td>
+              <td>{row.unread}</td>
+              <td>{formatIdle(row.idleSecs)}</td>
+              <td>{row.crashCount}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+    {#if modalError}
+      <p class="gs-error">{modalError}</p>
+    {/if}
+    <div class="gs-actions">
+      <button type="button" class="gs-save" data-testid="copy-diagnostics" onclick={copyDiagnostics}>
+        {copied ? 'Copied' : 'Copy diagnostics'}
+      </button>
+    </div>
+    <p class="gs-help">The copied text lists recipe types only, never names, URLs or page titles.</p>
+  </section>
+{/snippet}
+
+{#snippet aboutSection()}
+  <section class="gs-card">
+    <h3 class="gs-card-title">Pingilot {info?.version ?? ''}</h3>
+    <p class="gs-help">A fast workspace browser for Windows, built with Tauri and WebView2.</p>
+    <p class="gs-help">
+      Bundled service recipes are adapted from the Ferdium project and used under the MIT licence.
+      Other third-party code is listed below.
+    </p>
+    <div class="gs-actions">
+      <button type="button" class="gs-ghost" data-testid="check-update" onclick={onCheckUpdate}>
+        Check for updates
+      </button>
+      {#if updateCheckMessage}
+        <span class="gs-help" role="status">{updateCheckMessage}</span>
+      {/if}
+    </div>
+    <div class="gs-actions">
+      <button type="button" class="gs-ghost" data-testid="show-licenses" onclick={toggleLicenses}>
+        {licensesText === null ? 'Show third-party licences' : 'Hide third-party licences'}
+      </button>
+    </div>
+    {#if licensesText !== null}
+      <pre class="gs-pre" data-testid="licenses-text">{licensesText}</pre>
+    {/if}
+    {#if settingsError}
+      <p class="gs-error">{settingsError}</p>
+    {/if}
+  </section>
+{/snippet}
 
 <style>
   .shell {
@@ -2486,8 +2002,6 @@
   }
   /* Keyboard focus is always visible; mouse clicks don't draw a ring. */
   .rail-btn:focus-visible,
-  .catalog-item:focus-visible,
-  .settings-pane button:focus-visible,
   .add-dialog button:focus-visible,
   .banner button:focus-visible,
   .settings-pane input:focus-visible,
@@ -2624,39 +2138,14 @@
     accent-color: var(--accent-strong);
     cursor: pointer;
   }
-  .perm-list {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 13px;
-  }
-  .perm-list li {
-    display: flex;
-    justify-content: space-between;
-    padding: 7px 10px;
-    border-radius: var(--radius-sm);
-    background: var(--rail-bg);
-    text-transform: capitalize;
-  }
-  .perm-decision {
-    color: var(--muted);
-  }
 
   /* ---- Add service --------------------------------------------------- */
-  .search,
-  .search:hover,
-  .search:focus,
-
   /* ---- Buttons ------------------------------------------------------- */
   .actions {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
   }
-  .settings-pane button:not(.swatch),
   .add-dialog button:not(.catalog-item),
   .banner button,
   .empty button {
@@ -2674,13 +2163,11 @@
       border-color var(--t) ease,
       color var(--t) ease;
   }
-  .settings-pane button:not(.swatch):hover,
   .add-dialog button:not(.catalog-item):hover,
   .banner button:hover,
   .empty button:hover {
     background: var(--hover);
   }
-  .settings-pane button.primary,
   .add-dialog button.primary,
   .fillbar button.primary,
   .empty button.primary {
@@ -2689,89 +2176,14 @@
     color: var(--accent-ink);
     font-weight: 600;
   }
-  .settings-pane button.primary:hover,
   .add-dialog button.primary:hover,
   .empty button.primary:hover {
     background: var(--accent-strong);
     border-color: var(--accent-strong);
   }
-  .settings-pane button:disabled,
   .add-dialog button:disabled {
     opacity: 0.45;
     cursor: default;
-  }
-  .appearance-row {
-    display: flex;
-    gap: 14px;
-    align-items: flex-start;
-  }
-  .appearance-fields {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .icon-preview {
-    flex: none;
-    width: 56px;
-    height: 56px;
-    border-radius: 14px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    display: grid;
-    place-items: center;
-    overflow: hidden;
-    font-size: 24px;
-    font-weight: 600;
-  }
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--muted);
-  }
-  .field input[type='text'] {
-    font: inherit;
-    font-size: 14px;
-    padding: 7px 10px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-md);
-    background: var(--bg);
-    color: var(--text);
-    min-width: 0;
-  }
-  .field .inline {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  .file-button {
-    position: relative;
-    display: inline-block;
-    font-size: 13px;
-    font-weight: 400;
-    color: var(--text);
-    padding: 7px 14px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-strong);
-    background: var(--bg);
-    cursor: pointer;
-  }
-  .file-button:hover {
-    background: var(--hover);
-  }
-  .file-button:focus-within {
-    box-shadow: var(--ring);
-  }
-  .swatches {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
   }
   .settings-screen {
     position: relative;
@@ -2779,28 +2191,6 @@
     align-self: stretch;
     background: var(--bg);
     overflow: hidden;
-  }
-  .settings-close {
-    position: absolute;
-    top: 10px;
-    right: 12px;
-    width: 28px;
-    height: 28px;
-    border-radius: 50%;
-    border: none;
-    background: transparent;
-    color: var(--muted);
-    font-size: 13px;
-    cursor: pointer;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    z-index: 1;
-    transition: background-color var(--t) ease, color var(--t) ease;
-  }
-  .settings-close:hover {
-    background: var(--hover);
-    color: var(--text);
   }
   .settings-nav {
     width: 168px;
@@ -2822,27 +2212,6 @@
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
   }
-  .settings-nav-item {
-    text-align: left;
-    border: none;
-    background: transparent;
-    color: var(--muted);
-    padding: 8px 14px;
-    font: inherit;
-    font-size: 13px;
-    cursor: pointer;
-    width: 100%;
-    border-radius: 0;
-  }
-  .settings-nav-item:hover {
-    background: var(--hover);
-    color: var(--text);
-  }
-  .settings-nav-item.selected {
-    background: var(--accent-soft);
-    color: var(--text);
-    font-weight: 600;
-  }
   .settings-pane {
     flex: 1;
     overflow-y: auto;
@@ -2851,39 +2220,6 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
-  }
-  .field select,
-  .field input[type='number'] {
-    font: inherit;
-    font-size: 14px;
-    padding: 7px 10px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-md);
-    background: var(--bg);
-    color: var(--text);
-    min-width: 0;
-  }
-  .field small {
-    font-size: 12px;
-    font-weight: 400;
-    color: var(--muted);
-  }
-  .field .inline input {
-    flex: 1;
-  }
-  .recipe-list {
-    max-height: 220px;
-    overflow-y: auto;
-  }
-  .recipe-name {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    text-transform: none;
-  }
-  .recipe-name img {
-    width: 18px;
-    height: 18px;
   }
   .switcher {
     gap: 10px;
@@ -3046,22 +2382,6 @@
     display: flex;
     gap: 8px;
   }
-  .config-section {
-    margin-top: 14px;
-    padding-top: 14px;
-    border-top: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .config-path {
-    word-break: break-all;
-    user-select: text;
-  }
-  .config-actions {
-    justify-content: flex-start;
-    flex-wrap: wrap;
-  }
   .settings-nav-actions {
     display: flex;
     flex-direction: column;
@@ -3118,44 +2438,6 @@
     font-size: 12px;
     color: var(--danger);
   }
-  .licenses {
-    margin: 10px 0 0;
-    max-height: 220px;
-    overflow: auto;
-    padding: 10px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg);
-    font-size: 11px;
-    line-height: 1.4;
-    white-space: pre-wrap;
-    user-select: text;
-  }
-  .about h3 {
-    margin: 0 0 6px;
-    font-size: 16px;
-    text-transform: none;
-    letter-spacing: 0;
-    color: var(--text);
-  }
-  .about p {
-    margin: 0 0 8px;
-  }
-  .swatch.custom {
-    position: relative;
-    display: block;
-    width: 26px;
-    height: 26px;
-    box-sizing: border-box;
-    border-radius: 999px;
-    border: 1px solid var(--border-strong);
-    background: conic-gradient(#ef4444, #f2b544, #22c55e, #06b6d4, #8b5cf6, #ec4899, #ef4444);
-    cursor: pointer;
-    overflow: hidden;
-  }
-  .swatch.custom:focus-within {
-    box-shadow: var(--ring);
-  }
   .add-dialog button.danger {
     background: var(--danger-solid);
     border-color: var(--danger-solid);
@@ -3208,60 +2490,6 @@
   }
 
   /* ---- Diagnostics --------------------------------------------------- */
-  .diag-scroll {
-    overflow-x: auto;
-  }
-  .diag-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-    font-variant-numeric: tabular-nums;
-  }
-  .diag-table th,
-  .diag-table td {
-    text-align: left;
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--border);
-  }
-  .diag-table th {
-    color: var(--muted);
-    font-size: 11px;
-    font-weight: 650;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-  }
-  .diag-table tbody tr:hover {
-    background: var(--hover);
-  }
-  .diag-table td:nth-child(n + 3),
-  .diag-table th:nth-child(n + 3) {
-    text-align: right;
-  }
-  .pill {
-    display: inline-block;
-    padding: 1px 8px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 600;
-    background: var(--rail-bg);
-    color: var(--muted);
-    border: 1px solid var(--border);
-    text-transform: capitalize;
-  }
-  .pill.active {
-    background: var(--ok-bg);
-    color: var(--ok);
-    border-color: transparent;
-  }
-  .pill.crashed {
-    background: var(--danger-bg);
-    color: var(--danger);
-    border-color: transparent;
-  }
-  .pill.background {
-    color: var(--text);
-  }
-
   @media (prefers-reduced-motion: reduce) {
     * {
       transition: none !important;
