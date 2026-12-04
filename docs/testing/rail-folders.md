@@ -32,3 +32,9 @@ Run `pnpm tauri dev` on Windows with at least three workspaces, one empty, one w
       (open the service's settings to confirm).
 - [ ] Team ID services (Slack) and Custom website ask for the missing fields with an inline message.
 - [ ] "+ New workspace..." creates the workspace first.
+
+## Service settings: General
+
+- [ ] Opening a service's settings shows a General tab with Name and Workspace.
+- [ ] Renaming and Save changes updates the rail tooltip and window title; an empty name is refused.
+- [ ] Changing the workspace and saving moves the service (the rail follows if it is the one on screen).

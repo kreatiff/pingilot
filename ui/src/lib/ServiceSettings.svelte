@@ -1,6 +1,8 @@
 <script lang="ts">
   import {
     getSettings,
+    moveServiceToWorkspace,
+    renameService,
     resetServicePermissions,
     updateServiceAppearance,
     updateServiceBadge,
@@ -59,6 +61,9 @@
     /** What the backend returned when the screen was opened. */
     initial: ServiceSettings;
     workspaceName?: string;
+    /** Editing: every workspace and the one this service is in, for the General tab. */
+    workspaces?: WorkspaceSummary[];
+    workspaceId?: string;
     add?: AddMode;
     /** The recipe's own icon, shown when the service has no custom one. */
     iconSvg: string | null;
@@ -86,6 +91,8 @@
   let {
     initial,
     workspaceName = '',
+    workspaces = [],
+    workspaceId = '',
     add,
     iconSvg,
     tab = add ? 'general' : 'notifications',
@@ -94,7 +101,7 @@
   }: Props = $props();
 
   // svelte-ignore state_referenced_locally
-  const TABS = add ? ALL_TABS : ALL_TABS.filter((t) => t.id !== 'general');
+  const TABS = ALL_TABS;
   // Add mode only: the fields of the General tab.
   // svelte-ignore state_referenced_locally
   let addName = $state(add?.recipeName === 'Custom Website' ? '' : (add?.recipeName ?? ''));
@@ -104,6 +111,20 @@
   let addWorkspaceId = $state(add?.workspaceId ?? '');
   let addNewWorkspaceName = $state('');
   const NEW_WORKSPACE = '__new__';
+  // Editing only: the General tab's name and workspace, with what was last saved.
+  // svelte-ignore state_referenced_locally
+  let editName = $state(initial.name);
+  // svelte-ignore state_referenced_locally
+  let editWorkspaceId = $state(workspaceId);
+  // svelte-ignore state_referenced_locally
+  let savedGeneral = $state({ name: initial.name, workspaceId });
+  const generalChanged = $derived(
+    !add &&
+      (editName.trim() !== savedGeneral.name || editWorkspaceId !== savedGeneral.workspaceId),
+  );
+  const editWorkspaceLabel = $derived(
+    workspaces.find((w) => w.id === editWorkspaceId)?.name ?? workspaceName,
+  );
   const addWorkspaceLabel = $derived(
     addWorkspaceId === NEW_WORKSPACE
       ? addNewWorkspaceName.trim() || 'a new workspace'
@@ -129,7 +150,7 @@
   let pending = $state<(() => void) | null>(null);
 
   const groups = $derived(changedGroups(draft, saved));
-  const dirty = $derived(groups.length > 0);
+  const dirty = $derived(groups.length > 0 || generalChanged);
   const permissionCount = $derived(Object.keys(current.permissions).length);
 
   // The global timers decide what "Global" means and where custom timers start.
@@ -146,6 +167,8 @@
   );
 
   function discard() {
+    editName = savedGeneral.name;
+    editWorkspaceId = savedGeneral.workspaceId;
     draft = structuredClone($state.snapshot(saved));
     markMode = initialMarkMode(draft.appearance);
     error = null;
@@ -234,6 +257,20 @@
       },
     };
     try {
+      if (generalChanged) {
+        const name = editName.trim();
+        if (!name) throw new Error('Give the service a name.');
+        if (name !== savedGeneral.name) {
+          await renameService(current.id, name);
+          current.name = name;
+          savedGeneral.name = name;
+          editName = name;
+        }
+        if (editWorkspaceId !== savedGeneral.workspaceId) {
+          await moveServiceToWorkspace(current.id, editWorkspaceId);
+          savedGeneral.workspaceId = editWorkspaceId;
+        }
+      }
       for (const group of groups) await apply[group]();
     } catch (err) {
       error = String(err);
@@ -286,7 +323,7 @@
 
   const subtitle = $derived(
     {
-      general: 'Name it and choose the workspace it belongs to.',
+      general: add ? 'Name it and choose the workspace it belongs to.' : `Rename ${displayName} or move it to another workspace.`,
       notifications: `Control what ${displayName} shows you.`,
       sleep: `Choose how ${displayName} behaves in the background.`,
       appearance: `Change how ${displayName} looks in the rail.`,
@@ -294,7 +331,7 @@
     }[activeTab],
   );
   const summary = $derived<Record<TabId, string>>({
-    general: addWorkspaceLabel,
+    general: add ? addWorkspaceLabel : editWorkspaceLabel,
     notifications: notificationsLabel(draft.notifications),
     sleep: sleepLabel(draft),
     appearance: appearanceLabel(draft.appearance),
@@ -332,7 +369,7 @@
       <div class="ss-who-text">
         <span class="ss-who-name">{displayName}</span>
         <span class="ss-who-sub">
-          {add ? `Adding to ${addWorkspaceLabel}` : `In the ${workspaceName} workspace`}
+          {add ? `Adding to ${addWorkspaceLabel}` : `In the ${editWorkspaceLabel} workspace`}
         </span>
       </div>
     </div>
@@ -381,6 +418,29 @@
           <h2>{TABS.find((t) => t.id === activeTab)?.label}</h2>
           <p>{subtitle}</p>
         </header>
+
+        {#if activeTab === 'general' && !add}
+          <section class="ss-card" data-testid="edit-general">
+            <label class="ss-field">
+              <span class="ss-field-title">Name</span>
+              <input
+                type="text"
+                class="ss-input"
+                bind:value={editName}
+                maxlength="50"
+                data-testid="edit-name"
+              />
+            </label>
+            <label class="ss-field">
+              <span class="ss-field-title">Workspace</span>
+              <select class="ss-select" bind:value={editWorkspaceId} data-testid="edit-workspace">
+                {#each workspaces as ws (ws.id)}
+                  <option value={ws.id}>{ws.name}</option>
+                {/each}
+              </select>
+            </label>
+          </section>
+        {/if}
 
         {#if activeTab === 'general' && add}
           <section class="ss-card" data-testid="add-general">

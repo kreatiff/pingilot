@@ -73,6 +73,7 @@ pub fn run() {
             ui_api::get_service_settings,
             ui_api::update_service_notifications,
             ui_api::update_service_badge,
+            ui_api::rename_service,
             ui_api::reset_service_permissions,
             ui_api::simulate_toast_click,
             ui_api::reload_service,

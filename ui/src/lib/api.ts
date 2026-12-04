@@ -320,6 +320,10 @@ export async function updateServiceNotifications(
   return invoke<ServiceSummary>('update_service_notifications', { id, prefs });
 }
 
+export async function renameService(id: string, name: string): Promise<void> {
+  await invoke('rename_service', { id, name });
+}
+
 export async function updateServiceBadge(id: string, show: boolean): Promise<ServiceSummary> {
   return invoke<ServiceSummary>('update_service_badge', { id, show });
 }

@@ -1001,6 +1001,41 @@ pub fn get_service_settings(
     })
 }
 
+/// Longest service name the settings screen accepts (the same limit as workspace names).
+const MAX_SERVICE_NAME_CHARS: usize = 50;
+
+/// Trim a service name and reject an empty or over-long one.
+fn validated_service_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the service a name.".into());
+    }
+    if name.chars().count() > MAX_SERVICE_NAME_CHARS {
+        return Err(format!(
+            "A service name can have at most {MAX_SERVICE_NAME_CHARS} characters."
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+/// Rename a service. The rail, tooltips and window title follow.
+#[tauri::command]
+pub async fn rename_service(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: ServiceId,
+    name: String,
+) -> Result<(), String> {
+    let name = validated_service_name(&name)?;
+    if !state.set_service_name(id, name) {
+        return Err(format!("unknown service: {id}"));
+    }
+    let _ = app.emit("service-state-changed", id);
+    let for_main = app.clone();
+    app.run_on_main_thread(move || crate::badges::sync_shell_badges(&for_main))
+        .map_err(|err| err.to_string())
+}
+
 /// Show or hide a service's unread count and dot. Hidden services also drop out of the
 /// taskbar, tray and window-title totals (`Unread::visible` zeroes them).
 #[tauri::command]
@@ -1164,5 +1199,25 @@ pub async fn simulate_toast_click(app: AppHandle, toast_id: u64) -> Result<(), S
     {
         let _ = (app, toast_id);
         Err("toasts are Windows-only".into())
+    }
+}
+
+#[cfg(test)]
+mod service_name_tests {
+    use super::validated_service_name;
+
+    #[test]
+    fn trims_and_accepts_a_normal_name() {
+        assert_eq!(
+            validated_service_name("  Gmail Work ").as_deref(),
+            Ok("Gmail Work")
+        );
+    }
+
+    #[test]
+    fn rejects_empty_and_over_long_names() {
+        assert!(validated_service_name("   ").is_err());
+        assert!(validated_service_name(&"x".repeat(51)).is_err());
+        assert!(validated_service_name(&"x".repeat(50)).is_ok());
     }
 }

@@ -520,6 +520,17 @@ impl AppState {
         })
     }
 
+    /// Rename a service. The caller has already validated `name`.
+    pub fn set_service_name(&self, id: ServiceId, name: String) -> bool {
+        self.write_config(|cfg| {
+            let Some(svc) = cfg.services.iter_mut().find(|s| s.id == id) else {
+                return false;
+            };
+            svc.name = name;
+            true
+        })
+    }
+
     /// Show or hide a service's unread count and dot. Keeps `include_in_total` as it was.
     pub fn set_service_badge_visible(&self, id: ServiceId, show: bool) -> bool {
         self.write_config(|cfg| {

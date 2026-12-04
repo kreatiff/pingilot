@@ -1678,6 +1678,8 @@
         bind:this={serviceSettingsRef}
         initial={settingsService}
         workspaceName={settingsWorkspaceName}
+        {workspaces}
+        workspaceId={allServices.find((x) => x.id === settingsService?.id)?.workspaceId ?? ''}
         iconSvg={settingsIconSvg}
         onclose={closeServiceSettings}
         onchanged={refresh}
