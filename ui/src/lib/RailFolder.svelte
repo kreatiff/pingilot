@@ -1,6 +1,7 @@
 <script lang="ts">
   // One workspace in the rail: an open container holding its services, or a collapsed tile.
   import type { Snippet } from 'svelte';
+  import { slide } from 'svelte/transition';
   import type { ServiceSummary } from './api';
   import { inkFor, workspaceTints } from './appearance';
   import {
@@ -33,6 +34,11 @@
     return () => mq.removeEventListener('change', update);
   });
 
+  // Expand and collapse slide for ~150 ms; none with reduced motion.
+  const reduceMotion = () =>
+    typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const slideOpts = () => ({ duration: reduceMotion() ? 0 : 150 });
+
   const ws = $derived(folder.workspace);
   const hex = $derived(ws.color ?? workspaceColorHex(ws.id));
   const tints = $derived(workspaceTints(hex, dark));
@@ -57,7 +63,14 @@
 {/snippet}
 
 {#if folder.open}
-  <div class="folder" role="group" aria-label={ws.name} style={vars} data-testid="workspace-folder">
+  <div
+    class="folder"
+    role="group"
+    aria-label={ws.name}
+    style={vars}
+    data-testid="workspace-folder"
+    transition:slide={slideOpts()}
+  >
     <div class="row {rowPosition(0, rows)}">
       <button
         type="button"
@@ -92,7 +105,7 @@
     {/each}
   </div>
 {:else}
-  <div class="closed" style={vars}>
+  <div class="closed" style={vars} transition:slide={slideOpts()}>
     <button
       type="button"
       class="tile"
