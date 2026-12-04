@@ -162,7 +162,8 @@
   }
   .row.top,
   .row.only {
-    padding: 4px 0 5px;
+    /* No gap above the header: its hover fill reaches the container's top border. */
+    padding: 0 0 5px;
     border-top-width: 1px;
     border-radius: 18px 18px 0 0;
   }
@@ -173,12 +174,12 @@
   }
   .header {
     width: 100%;
-    height: 30px;
+    height: 36px;
     display: grid;
     place-items: center;
     padding: 0;
     border: 0;
-    border-radius: 14px 14px 6px 6px;
+    border-radius: 17px 17px 6px 6px;
     background: transparent;
     cursor: pointer;
   }
@@ -187,15 +188,15 @@
   }
   .g-img,
   .g-letter {
-    width: 18px;
-    height: 18px;
-    border-radius: 5px;
+    width: 26px;
+    height: 26px;
+    border-radius: 4px;
     object-fit: contain;
   }
   .g-letter {
     display: grid;
     place-items: center;
-    font-size: 11px;
+    font-size: 15px;
     font-weight: 700;
     /* The tint gives the glyph a 3:1 edge against the folder fill. */
     box-shadow: 0 0 0 1px var(--tint);
