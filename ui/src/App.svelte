@@ -581,11 +581,11 @@
 
   async function openSettingsScreen() {
     closeOverlays('settings');
+    settingsTab = 'general';
     showSettings = true;
     try {
       settings = await getSettings();
       await loadConfigLocation();
-      if (settingsTab === 'diagnostics') await selectSettingsTab('diagnostics');
     } catch (err) {
       settingsError = String(err);
     }
