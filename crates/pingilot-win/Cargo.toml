@@ -18,7 +18,7 @@ url.workspace = true
 # types, since wry 0.55 doesn't expose a profile-name API of its own: M0
 # drives WebView2 directly against the shared environment instead.
 [target.'cfg(windows)'.dependencies]
-webview2-com = "=0.38.2"
+webview2-com = "=0.39.1"
 windows = { version = "=0.61.3", features = [
     "Win32_Foundation",
     "Win32_Security",
