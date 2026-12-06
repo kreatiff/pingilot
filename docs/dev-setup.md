@@ -28,6 +28,22 @@ pnpm tauri build      # release build and NSIS installer
 Windows toasts need an AppUserModelID backed by a Start menu shortcut. The
 installer creates it. Debug builds register the AUMID in `HKCU\Software\Classes\AppUserModelId` at startup instead, so no shortcut is needed; release builds rely on the installer's shortcut.
 
+## Running CI locally
+
+`cargo xtask ci` runs the same checks as GitHub Actions, from `xtask/src/ci.rs`. The workflow
+calls this command too, so a local pass means the CI jobs will pass (apart from `cargo deny`
+and the zizmor workflow lint, which need their own tools).
+
+```sh
+cargo xtask ci        # everything that applies to this OS (run before pushing)
+cargo xtask ci core   # the Linux job: rustfmt, clippy and tests for the pure crates
+cargo xtask ci app    # the Windows job: pnpm install, UI check/test/build,
+                      # workspace clippy and tests, licence file check
+```
+
+On Linux and macOS the workspace clippy and tests are skipped (the app only builds on
+Windows) and listed at the end, so you can see what the run did not cover.
+
 ## Installer and licences (M5)
 
 ```sh

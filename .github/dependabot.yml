@@ -1,0 +1,40 @@
+version: 2
+
+# Weekly, grouped updates. Minor and patch bumps arrive as one PR per
+# ecosystem; major bumps arrive one PR each so they can be reviewed alone.
+# The cooldown skips releases younger than a week, which avoids most
+# compromised-package incidents (they are usually caught within days).
+#
+# After a Tauri bump, re-check the ignore list in deny.toml and run
+# `cargo xtask licenses` (CI fails until the licence file is regenerated).
+
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-minor:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm-minor:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions-minor:
+        update-types: [minor, patch]
