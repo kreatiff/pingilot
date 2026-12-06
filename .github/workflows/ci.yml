@@ -5,6 +5,8 @@ name: CI
 # - Windows jobs run on pull requests, pushes to main, manual runs, and when
 #   release.yml calls this workflow for a tag.
 # - The installer job (a full release build) runs only on manual runs and tags.
+# The check commands themselves live in xtask/src/ci.rs (`cargo xtask ci`),
+# so they can be run locally before pushing.
 # Tags do not trigger this file directly: release.yml calls it and publishes
 # only if every job here passes.
 
@@ -45,9 +47,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt --all --check
-      - run: cargo clippy -p pingilot-core -p pingilot-win -p xtask --all-targets -- -D warnings
-      - run: cargo test -p pingilot-core -p pingilot-win -p xtask
+      # The checks live in xtask/src/ci.rs so they can be run locally too.
+      - run: cargo xtask ci core
 
   deny:
     name: Licenses and advisories
@@ -99,14 +100,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --dir ui check
-      - run: pnpm --dir ui test
-      - run: pnpm --dir ui build
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - name: Third-party licence file is current
-        run: cargo xtask licenses --check
+      # pnpm install, UI check/test/build, workspace clippy and tests, and the
+      # licence file check. Defined in xtask/src/ci.rs; run locally with
+      # `cargo xtask ci`.
+      - run: cargo xtask ci app
 
   installer:
     name: Installer (Windows)

@@ -8,6 +8,7 @@ use std::process::{Command, ExitCode};
 
 use pingilot_core::recipe::{RecipeManifest, validate_webview_js};
 
+mod ci;
 mod licenses;
 
 const HELP: &str = "\
@@ -19,6 +20,7 @@ Commands:
   serve-test-pages                               Serve tests/pages on localhost
   licenses [--check]                             Write (or verify) the third-party licence file
   package                                        Build the NSIS installer and check its size
+  ci [core|app|all]                              Run the CI checks locally (default: all)
   help                                           Show this message
 ";
 
@@ -60,6 +62,7 @@ fn main() -> ExitCode {
         Some("serve-test-pages") => serve_test_pages(),
         Some("licenses") => licenses_command(args.get(1).map(String::as_str)),
         Some("package") => package(),
+        Some("ci") => ci::run(args.get(1).map(String::as_str)),
         Some(other) => {
             eprintln!("unknown command: {other}\n\n{HELP}");
             ExitCode::FAILURE
@@ -129,18 +132,11 @@ fn package() -> ExitCode {
 fn run_package() -> Result<(), String> {
     let root = repo_root()?;
     write_or_check_licenses(true)?;
-    let status = if cfg!(windows) {
-        Command::new("cmd")
-            .args(["/C", "pnpm", "tauri", "build"])
-            .current_dir(&root)
-            .status()
-    } else {
-        Command::new("pnpm")
-            .args(["tauri", "build"])
-            .current_dir(&root)
-            .status()
-    }
-    .map_err(|err| format!("could not run pnpm: {err}"))?;
+    let status = pnpm_command()
+        .args(["tauri", "build"])
+        .current_dir(&root)
+        .status()
+        .map_err(|err| format!("could not run pnpm: {err}"))?;
     if !status.success() {
         return Err("pnpm tauri build failed".into());
     }
@@ -150,6 +146,17 @@ fn run_package() -> Result<(), String> {
         .len();
     println!("Installer: {} ({size} bytes)", installer.display());
     check_installer_size(size)
+}
+
+/// `pnpm` is a `.cmd` shim on Windows, which `Command` cannot start directly.
+fn pnpm_command() -> Command {
+    if cfg!(windows) {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "pnpm"]);
+        command
+    } else {
+        Command::new("pnpm")
+    }
 }
 
 fn newest_installer(dir: &Path) -> Result<PathBuf, String> {
