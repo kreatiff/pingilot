@@ -3,12 +3,19 @@ name: Release
 # Push a tag like v0.2.0 (it must match the version in Cargo.toml). This runs
 # the full CI workflow first and publishes nothing unless it passes. Then it
 # builds the NSIS installer, signs the updater artifacts, and publishes a
-# GitHub Release with latest.json, which installed copies of Pingilot poll for
-# updates.
+# GitHub Release with latest.json to the public kreatiff/pingilot-releases
+# repo, which installed copies of Pingilot poll for updates. Releases live in
+# a separate public repo so the source repo can stay private.
 #
-# One-time setup: add the repository secret TAURI_SIGNING_PRIVATE_KEY (the
-# contents of the private key file from `pnpm tauri signer generate`), and
-# TAURI_SIGNING_PRIVATE_KEY_PASSWORD if the key has a password.
+# One-time setup:
+# - Secret TAURI_SIGNING_PRIVATE_KEY (the contents of the private key file
+#   from `pnpm tauri signer generate`), and TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+#   if the key has a password.
+# - Secret RELEASES_REPO_TOKEN: a fine-grained personal access token limited to
+#   kreatiff/pingilot-releases with "Contents: read and write". The workflow's
+#   own GITHUB_TOKEN cannot write to another repository.
+# - kreatiff/pingilot-releases needs at least one commit (a README is enough),
+#   because the release tag is created on its default branch.
 
 on:
   push:
@@ -55,7 +62,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
-      contents: write # create the GitHub Release and upload its assets
+      contents: read # checkout only; the release is written with RELEASES_REPO_TOKEN
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -73,12 +80,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: .
           tauriScript: pnpm tauri
+          owner: kreatiff
+          repo: pingilot-releases
           args: --config src-tauri/tauri.release.conf.json
           tagName: ${{ github.ref_name }}
           releaseName: Pingilot ${{ github.ref_name }}
