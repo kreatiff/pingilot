@@ -25,7 +25,7 @@ This spec is written for Claude Code to implement milestone by milestone. Each m
 - Cloud accounts, sync or licensing.
 - macOS and Linux builds. Keep platform code behind a trait so they can be added later.
 - Chrome extensions, AI features, cross-service search, ad-blocking, a built-in password vault (Pingilot fills from 1Password but stores no secrets).
-- An auto-update server. Updates come straight from GitHub Releases in the separate public `kreatiff/pingilot-releases` repo (the source repo can stay private): the Tauri updater (`src-tauri/src/updater.rs`) checks `latest.json` on that repo's latest release 30 s after start and every 6 h, shows a ribbon, and on click downloads, verifies (minisign key in `tauri.conf.json`) and runs the NSIS installer in passive mode, which relaunches the app. Releases are cut by pushing a `vX.Y.Z` tag to the source repo; `.github/workflows/release.yml` builds and publishes the release to the releases repo using the `RELEASES_REPO_TOKEN` secret.
+- An auto-update server. Updates come straight from GitHub Releases: the Tauri updater (`src-tauri/src/updater.rs`) checks `latest.json` on the latest release 30 s after start and every 6 h, shows a ribbon, and on click downloads, verifies (minisign key in `tauri.conf.json`) and runs the NSIS installer in passive mode, which relaunches the app. Releases are cut by pushing a `vX.Y.Z` tag (`.github/workflows/release.yml`).
 
 ## Key decisions
 

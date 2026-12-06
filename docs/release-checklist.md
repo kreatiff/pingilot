@@ -14,10 +14,6 @@ Detailed steps live in the per-milestone files under `docs/testing/`.
 - [ ] **Updater signing key.** Add the GitHub secret `TAURI_SIGNING_PRIVATE_KEY` (contents of
   `~/.tauri/pingilot.key`). Back the key up: if it is lost, installed copies can never update.
   The public half is in `src-tauri/tauri.conf.json`.
-- [ ] **Releases repo.** Create the public repo `kreatiff/pingilot-releases` with an initial commit
-  (README). Add the secret `RELEASES_REPO_TOKEN` to the source repo: a fine-grained PAT scoped to
-  that one repo with Contents read and write. Copies of 0.1.x still poll the old endpoint, so
-  they need one manual install of the first release from the new repo.
 - [ ] **Updater end-to-end.** Tag `v0.1.0` and install it, bump `version` in the root
   `Cargo.toml`, tag `v0.1.1`; within the check interval (or Settings > About > Check for
   updates) the ribbon appears, "Update and restart" installs and relaunches on 0.1.1.

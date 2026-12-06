@@ -11,7 +11,7 @@ across the sky in *The Silmarillion*.
 
 ## Download
 
-Get the installer from the [latest release](https://github.com/kreatiff/pingilot-releases/releases/latest)
+Get the installer from the [latest release](https://github.com/kreatiff/pingilot/releases/latest)
 (Windows 10 or 11; download the `*-setup.exe` file). Once installed, Pingilot
 checks for new releases itself and offers to update in place.
 
