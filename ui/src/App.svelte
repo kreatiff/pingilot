@@ -86,6 +86,8 @@
   } from './lib/api';
   import { formatBytes, formatDiagnostics, formatIdle } from './lib/diagnostics';
   import AddCatalog from './lib/AddCatalog.svelte';
+  import Onboarding from './lib/Onboarding.svelte';
+  import { markOnboardingDone, shouldShowOnboarding } from './lib/onboarding';
   import AppSettingsScreen from './lib/AppSettings.svelte';
   import ServiceSettingsScreen from './lib/ServiceSettings.svelte';
   import RailFolder from './lib/RailFolder.svelte';
@@ -127,6 +129,7 @@
   let modalError = $state<string | null>(null);
 
   let showAddForm = $state(false);
+  let showOnboarding = $state(false);
   let recipeSearch = $state('');
   let selectedRecipe = $state<RecipeSummary | 'custom' | null>(null);
 
@@ -405,6 +408,7 @@
 
   async function syncModalState() {
     const want =
+      showOnboarding ||
       showAddForm ||
       settingsService !== null ||
       permissionPrompts.length > 0 ||
@@ -454,6 +458,7 @@
     dnd = loadedDnd;
     permissionPrompts = loadedPrompts;
     await refresh();
+    showOnboarding = shouldShowOnboarding(allServices.length);
     await syncModalState();
     hideSplash();
     // Tell Rust the UI is up (it then shows the window). Not tied to a frame: a window that is
@@ -773,6 +778,22 @@
     observer.observe(servicesEl);
     return () => observer.disconnect();
   });
+
+  /** Finish (or skip) the first-run walkthrough and go straight to Add Service. */
+  async function finishOnboarding() {
+    markOnboardingDone();
+    showOnboarding = false;
+    await openAddForm();
+  }
+
+  /** Settings → About → Show welcome tour. Ends at Add Service, like the first run. */
+  function replayOnboarding() {
+    afterEditors(() => {
+      closeOverlays();
+      showOnboarding = true;
+      void syncModalState();
+    });
+  }
 
   async function toggleAddForm(open: boolean, workspaceId?: string) {
     if (!open) {
@@ -1512,6 +1533,8 @@
       {/if}
       </div>
     </div>
+  {:else if showOnboarding}
+    <Onboarding ondone={finishOnboarding} />
   {:else if pickerBar}
     <div class="add-dialog switcher" role="dialog" aria-label="Choose a login" data-testid="login-picker">
       <div class="dialog-header">
@@ -1917,6 +1940,11 @@
       {#if updateCheckMessage}
         <span class="gs-help" role="status">{updateCheckMessage}</span>
       {/if}
+    </div>
+    <div class="gs-actions">
+      <button type="button" class="gs-ghost" data-testid="show-welcome-tour" onclick={replayOnboarding}>
+        Show welcome tour
+      </button>
     </div>
     <div class="gs-actions">
       <button type="button" class="gs-ghost" data-testid="show-licenses" onclick={toggleLicenses}>
