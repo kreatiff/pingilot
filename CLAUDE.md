@@ -30,7 +30,14 @@ The full spec is `docs/SPEC.md`. Read it before changing anything.
 - **M3 (notifications, permissions, navigation) is complete.**
   `pingilot-core::{notify, navigation}` implement notification evaluation/DND/dedup/privacy and permission/top-level navigation/new-window classification; `inject/{media,notification-shim}.js` track live `MediaStreamTrack`s and cover background/SW notifications; `pingilot-win::host::Host` hooks `NotificationReceived` (native + close tracking), deferred `PermissionRequested` (`SetSavesInProfile(false)`), `NavigationStarting`, `NewWindowRequested` (in-profile `"PingilotPopupHost"` windows preserving `window.opener`), and `IsDocumentPlayingAudioChanged`; `src-tauri/src/notify.rs` + `services/manager.rs` + `ui_api.rs` + `App.svelte` add WinRT toasts, `tauri-plugin-opener` external handoff, rail DND toggle, permission prompt modal, and per-service notifications/permissions settings.
 - **M4 (resource management) is implemented; live WebView2 checks are pending.** Scheduler tick, suspend results, crash/unresponsive/browser-exit recovery, blank-page watchdog, memory cap, `--debug-timers`, `scripts/measure.ps1`, Diagnostics and recovery UI are in. Orchestration lives in `src-tauri/src/services/manager/resource.rs`. Remaining: the manual checks in `docs/testing/M4.md`, then tick the M4 boxes in `docs/SPEC.md`.
-- **M5 (polish and packaging), M5.1 (settings gaps) and M6 (1Password) are built; live verification is pending.** Shortcuts, workspaces, quick switcher, settings, theme, autostart, global hotkey, NSIS installer + licence file + installer CI job, link rules/downloads/quit confirm, and the `op` fill flow (fill bar, picker, popups, no-secrets log tests) are in; CI is green. Remaining is human work on real Windows: manual checks in `docs/testing/{M4,M5,M6}.md` and `docs/plans/M5.1.md`, the clean Windows 10 VM install, perf CSVs, and release decisions (app identifier, code signing). **Next task: work through `docs/release-checklist.md`, ticking the spec boxes as each passes.**
+- **M5 (polish and packaging), M5.1 (settings gaps) and M6 (1Password) are built; live verification is pending.** Shortcuts, workspaces, quick switcher, settings, theme, autostart, global hotkey, NSIS installer + licence file + installer CI job, link rules/downloads/quit confirm, and the `op` fill flow (fill bar, picker, popups, no-secrets log tests) are in. Remaining is human work on real Windows: manual checks in `docs/testing/{M4,M5,M6}.md` and `docs/plans/M5.1.md`, the clean Windows 10 VM install, perf CSVs, and release decisions (app identifier, code signing). **Next task: work through `docs/release-checklist.md`, ticking the spec boxes as each passes.**
+- **CI.** `ci.yml` runs the Linux jobs (core tests, `cargo deny`, `pnpm audit`, zizmor) on every
+  push and PR, and the Windows jobs on PRs, `main`, manual runs and release tags; the installer
+  build runs only on manual runs and tags. The check commands live in `xtask/src/ci.rs`
+  (`cargo xtask ci`); change them there, not in the workflow. `release.yml` calls `ci.yml` and publishes nothing
+  unless it passes. Actions are pinned to commit hashes; Dependabot bumps them weekly.
+  `v0.1.2` and `v0.1.3` shipped with a stale `THIRD_PARTY_LICENSES.txt` (it still listed
+  `zip`) because CI then ran only on tags and did not gate the release.
 
 ## Rules
 
@@ -65,6 +72,7 @@ The full spec is `docs/SPEC.md`. Read it before changing anything.
 pnpm install                     # JS deps for ui/ and the Tauri CLI
 pnpm tauri dev                   # run the app (Windows)
 cargo test -p pingilot-core      # fast logic tests, any OS
+cargo xtask ci                   # the CI checks, locally (Windows-only steps skipped elsewhere)
 cargo clippy --workspace --all-targets -- -D warnings
 pnpm --dir ui check              # svelte-check
 cargo xtask help                 # repo automation
