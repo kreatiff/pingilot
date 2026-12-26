@@ -41,6 +41,11 @@ import {
   setTopInset,
   waitUnresponsiveService,
   simulateToastClick,
+  listInbox,
+  openInboxEntry,
+  dismissInboxEntry,
+  clearInbox,
+  onInboxEvents,
   updateServiceNotifications,
   updateServiceResources,
 } from './api';
@@ -230,6 +235,31 @@ describe('ui api wrappers', () => {
     invokeMock.mockResolvedValueOnce(undefined);
     await simulateToastClick(42);
     expect(invokeMock).toHaveBeenCalledWith('simulate_toast_click', { toastId: 42 });
+  });
+
+  it('inbox commands and events use the Rust names', async () => {
+    invokeMock.mockResolvedValue(undefined);
+    await openInboxEntry(7);
+    expect(invokeMock).toHaveBeenLastCalledWith('open_inbox_entry', { entryId: 7 });
+    await dismissInboxEntry(7);
+    expect(invokeMock).toHaveBeenLastCalledWith('dismiss_inbox_entry', { entryId: 7 });
+    await clearInbox();
+    expect(invokeMock).toHaveBeenLastCalledWith('clear_inbox');
+    invokeMock.mockRejectedValueOnce(new Error('no tauri'));
+    expect(await listInbox()).toEqual([]);
+    expect(invokeMock).toHaveBeenLastCalledWith('list_inbox');
+
+    const off = [vi.fn(), vi.fn()];
+    listenMock.mockResolvedValueOnce(off[0]).mockResolvedValueOnce(off[1]);
+    const changed = vi.fn();
+    const stop = await onInboxEvents(changed, vi.fn());
+    const [name, handler] = listenMock.mock.calls.at(-2) as [string, (e: unknown) => void];
+    expect(name).toBe('inbox-changed');
+    handler({ payload: 3 });
+    expect(changed).toHaveBeenCalledWith(3);
+    stop();
+    expect(off[0]).toHaveBeenCalledOnce();
+    expect(off[1]).toHaveBeenCalledOnce();
   });
 
   it('onServiceEvents and onM3Events subscribe and detach cleanly', async () => {
