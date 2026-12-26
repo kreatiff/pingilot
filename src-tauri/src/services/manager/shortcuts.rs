@@ -109,7 +109,7 @@ impl<H: WebviewHost> ServiceManager<H> {
             }
             Shortcut::Reload => {
                 let id = self.active_with_webview(state)?;
-                self.reload_service(state, id);
+                self.refresh_service(state, id);
                 None
             }
             Shortcut::HardReload => {

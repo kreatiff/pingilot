@@ -263,6 +263,10 @@ fn watch_layout(window: &tauri::window::Window) {
             ));
             crate::badges::sync_shell_badges(window_for_closure.app_handle());
         }
+        #[cfg(windows)]
+        WindowEvent::Focused(_) => {
+            crate::services::manager::runtime::refresh_focus(window_for_closure.app_handle());
+        }
         WindowEvent::ThemeChanged(_) => {
             // Windows switched between light and dark: only matters when we follow it.
             let app = window_for_closure.app_handle();

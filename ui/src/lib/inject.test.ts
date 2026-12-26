@@ -340,6 +340,15 @@ describe('injected bridge, ferdium shim, and recipe wrapper', () => {
     bridge._receive({ type: 'notificationClick', tag: 't1' });
     expect(clicked).toHaveBeenCalledOnce();
 
+    // An inbox click is strict: the exact tag or nothing. A toast click falls back to the latest.
+    bridge._receive({ type: 'notificationClick', tag: 'gone', strict: true });
+    bridge._receive({ type: 'notificationClick', strict: true });
+    expect(clicked).toHaveBeenCalledOnce();
+    bridge._receive({ type: 'notificationClick', tag: 't1', strict: true });
+    expect(clicked).toHaveBeenCalledTimes(2);
+    bridge._receive({ type: 'notificationClick', tag: 'gone' });
+    expect(clicked).toHaveBeenCalledTimes(3);
+
     await FakeSWReg.prototype.showNotification.call({}, 'SW', { body: 'sw body', silent: true });
     expect(posted[1]).toEqual({
       ch: 'pingilot',

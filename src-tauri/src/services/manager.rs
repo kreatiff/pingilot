@@ -17,16 +17,17 @@
 //! thread-local instead, matching SPEC "Threading rules" (every WebView2
 //! call stays on the UI thread).
 
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use pingilot_core::ServiceId;
 #[cfg(test)]
 use pingilot_core::config::{Decision, NotificationPrefs, PermissionKind};
 use pingilot_core::config::{ServiceConfig, Workspace};
 use pingilot_core::host::{HostEvent, HostEventSink, Rect, WebviewHost, WebviewSpec};
+use pingilot_core::inbox::NewEntry;
 use pingilot_core::lifecycle::{self, Effect, Lifecycle};
 use pingilot_core::navigation::ALLOWED_APP_SCHEMES;
-use pingilot_core::notify::ToastSpec;
+use pingilot_core::notify::{SuppressReason, ToastSpec, display_text};
 
 use crate::bridge::{BridgeEffect, BridgeTracker};
 use crate::notify::{
@@ -89,6 +90,73 @@ impl<H: WebviewHost> ServiceManager<H> {
 
     pub fn set_window_focused(&mut self, focused: bool) {
         self.window_focused = focused;
+    }
+
+    /// The user can see this service right now.
+    fn is_on_screen(&self, id: ServiceId) -> bool {
+        self.window_focused && !self.modal_open && self.active == Some(id)
+    }
+
+    /// The window got focus or a Pingilot screen closed: what is now showing counts as read.
+    pub fn mark_on_screen_read(&self, state: &AppState) {
+        if let Some(id) = self.active.filter(|&id| self.is_on_screen(id)) {
+            state.with_inbox(|inbox| inbox.mark_service_read(id));
+        }
+    }
+
+    /// Replace the text of `id`'s inbox entries when its "show content" is off.
+    pub fn scrub_inbox_if_hidden(&self, state: &AppState, id: ServiceId) {
+        let hidden = {
+            let config = state.read_config();
+            config
+                .services
+                .iter()
+                .find(|s| s.id == id && !s.notifications.show_content)
+                .map(|s| display_text(&s.notifications, &s.name, "", ""))
+        };
+        if let Some((title, body)) = hidden {
+            state.with_inbox(|inbox| inbox.scrub_service(id, &title, &body));
+        }
+    }
+
+    /// Keep a notification the user may have missed (SPEC "Notification inbox").
+    #[allow(clippy::too_many_arguments)]
+    fn record_in_inbox(
+        &self,
+        state: &AppState,
+        id: ServiceId,
+        title: &str,
+        body: &str,
+        tag: Option<&str>,
+        toast_id: Option<u64>,
+        held_by_dnd: bool,
+    ) {
+        if self.is_on_screen(id) {
+            return;
+        }
+        let text = {
+            let config = state.read_config();
+            config
+                .services
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| display_text(&s.notifications, &s.name, title, body))
+        };
+        let Some((title, body)) = text else { return };
+        let received_at_ms = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        state.with_inbox(|inbox| {
+            inbox.record(NewEntry {
+                service_id: id,
+                title,
+                body,
+                tag: tag.map(str::to_owned),
+                received_at_ms,
+                held_by_dnd,
+                toast_id,
+            });
+        });
     }
 
     pub fn drain_toasts(&mut self) -> Vec<(u64, ServiceId, ToastSpec)> {
@@ -191,6 +259,7 @@ impl<H: WebviewHost> ServiceManager<H> {
         }
         self.active = Some(id);
         state.set_active(Some(id));
+        state.with_inbox(|inbox| inbox.mark_service_read(id));
         state.write_config(|config| {
             if let Some(workspace) = config
                 .workspaces
@@ -483,21 +552,28 @@ impl<H: WebviewHost> ServiceManager<H> {
                     self.pending_taskbar_flashes = self.pending_taskbar_flashes.saturating_add(1);
                 }
                 self.pending_toasts.push((toast_id, id, spec));
+                self.record_in_inbox(state, id, title, body, tag, Some(toast_id), false);
             }
             NotifyOutcome::Suppressed {
+                reason,
                 flash_taskbar,
                 report_closed,
             } => {
-                tracing::debug!(?id, flash_taskbar, "notify: suppressed");
+                tracing::debug!(?id, ?reason, flash_taskbar, "notify: suppressed");
                 if flash_taskbar {
                     self.pending_taskbar_flashes = self.pending_taskbar_flashes.saturating_add(1);
                 }
                 if let Some(nid) = report_closed {
                     let _ = self.host.report_notification_closed(id, nid);
                 }
+                if reason == SuppressReason::Dnd {
+                    self.record_in_inbox(state, id, title, body, tag, None, true);
+                }
             }
             NotifyOutcome::Deduplicated { report_closed } => {
                 tracing::debug!(?id, "notify: deduplicated");
+                // The toast rule ignores the text, so this can still be a different message.
+                self.record_in_inbox(state, id, title, body, tag, None, false);
                 if let Some(nid) = report_closed {
                     let _ = self.host.report_notification_closed(id, nid);
                 }
@@ -594,16 +670,58 @@ impl<H: WebviewHost> ServiceManager<H> {
                 }
             }
             ClickAction::JsFallback { tag } => {
-                let payload = serde_json::json!({
-                    "ch": "pingilot",
-                    "v": 1,
-                    "type": "notificationClick",
-                    "tag": tag,
-                });
-                let script = format!("window.__pingilot && window.__pingilot._receive({payload});");
-                if let Err(err) = self.host.execute_script(service_id, &script) {
-                    tracing::warn!(?err, "ServiceManager: execute_script failed on toast click");
+                self.send_notification_click(service_id, tag.as_deref(), false);
+            }
+        }
+        Some(service_id)
+    }
+
+    /// Run the page's own click handler for a notification the JS shim caught. `strict` only
+    /// fires for that exact tag; otherwise the shim falls back to the latest notification.
+    fn send_notification_click(&mut self, id: ServiceId, tag: Option<&str>, strict: bool) {
+        let payload = serde_json::json!({
+            "ch": "pingilot",
+            "v": 1,
+            "type": "notificationClick",
+            "tag": tag,
+            "strict": strict,
+        });
+        let script = format!("window.__pingilot && window.__pingilot._receive({payload});");
+        if let Err(err) = self.host.execute_script(id, &script) {
+            tracing::warn!(
+                ?err,
+                "ServiceManager: execute_script failed on notification click"
+            );
+        }
+    }
+
+    /// Open the service an inbox entry came from, and the exact notification when the page
+    /// still has it. Returns `None` when the entry is gone.
+    pub fn open_inbox_entry(
+        &mut self,
+        state: &AppState,
+        entry_id: u64,
+        on_event: HostEventSink,
+    ) -> Option<ServiceId> {
+        let (service_id, tag, toast_id) = state.with_inbox(|inbox| {
+            inbox
+                .get(entry_id)
+                .map(|e| (e.service_id, e.tag.clone(), e.toast_id))
+        })?;
+        let page_was_loaded = state.lifecycle(service_id).has_webview();
+        let action = toast_id
+            .and_then(|toast_id| self.notify.activate_toast(toast_id))
+            .map(|(_, action)| action);
+        // Also marks the service's entries read.
+        self.activate(state, service_id, on_event);
+        // A page that starts now knows nothing about the old notification.
+        if page_was_loaded {
+            if let Some(ClickAction::Native(nid)) = action {
+                if let Err(err) = self.host.report_notification_clicked(service_id, nid) {
+                    tracing::warn!(?err, "ServiceManager: report_notification_clicked failed");
                 }
+            } else if tag.is_some() {
+                self.send_notification_click(service_id, tag.as_deref(), true);
             }
         }
         Some(service_id)
@@ -834,8 +952,8 @@ pub mod runtime {
             );
             crate::notify::show_os_toast(app_handle, toast_id, &spec);
         }
-        if flash && let Some(window) = app_handle.get_webview_window(crate::app::MAIN_WINDOW) {
-            let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+        if flash {
+            with_manager(|m| m.host.flash_taskbar());
         }
         for prompt in prompts {
             let _ = app_handle.emit("permission-requested", &prompt);
@@ -871,6 +989,27 @@ pub mod runtime {
             }
             crate::badges::sync_shell_badges(app_handle);
         }
+        emit_inbox_change(app_handle);
+    }
+
+    fn emit_inbox_change(app_handle: &AppHandle) {
+        crate::ui_api::emit_inbox_change(app_handle, &app_handle.state::<AppState>());
+    }
+
+    /// Re-read whether the window is focused; if it is, the service on screen counts as read.
+    pub fn refresh_focus(app_handle: &AppHandle) {
+        let state = app_handle.state::<AppState>();
+        with_manager(|m| {
+            m.set_window_focused(m.host.is_window_foreground());
+            m.mark_on_screen_read(&state);
+        });
+        emit_inbox_change(app_handle);
+    }
+
+    pub fn scrub_inbox_if_hidden(app_handle: &AppHandle, id: ServiceId) {
+        let state = app_handle.state::<AppState>();
+        with_manager(|m| m.scrub_inbox_if_hidden(&state, id));
+        emit_inbox_change(app_handle);
     }
 
     fn event_sink(app_handle: AppHandle) -> HostEventSink {
@@ -882,13 +1021,9 @@ pub mod runtime {
                     | HostEvent::AudibleChanged { .. }
             );
             let navigated = matches!(event, HostEvent::NavigationCompleted);
-            let focused = app_handle
-                .get_webview_window(crate::app::MAIN_WINDOW)
-                .and_then(|w| w.is_focused().ok())
-                .unwrap_or(false);
             let state = app_handle.state::<AppState>();
             let effects = with_manager(|manager| {
-                manager.set_window_focused(focused);
+                manager.set_window_focused(manager.host.is_window_foreground());
                 manager.handle_host_event(&state, id, event)
             })
             .unwrap_or_default();
@@ -983,6 +1118,8 @@ pub mod runtime {
                         let state = app_ui.state::<AppState>();
                         let sink = event_sink(app_ui.clone());
                         with_manager(|m| m.tick(&state, std::time::Instant::now(), &sink));
+                        // Windows does not always send a focus event, so check here too.
+                        refresh_focus(&app_ui);
                         flush_side_effects(&app_ui);
                         crate::badges::sync_shell_badges(&app_ui);
                     })
@@ -1157,6 +1294,7 @@ pub mod runtime {
         let state = app_handle.state::<AppState>();
         let sink = event_sink(app_handle.clone());
         with_manager(|manager| manager.activate(&state, id, sink));
+        emit_inbox_change(app_handle);
         crate::badges::sync_shell_badges(app_handle);
     }
 
@@ -1168,6 +1306,7 @@ pub mod runtime {
         let sink = event_sink(app_handle.clone());
         let result = with_manager(|manager| manager.switch_workspace(&state, ws, sink))
             .unwrap_or_else(|| Err("not ready".into()));
+        emit_inbox_change(app_handle);
         crate::badges::sync_shell_badges(app_handle);
         result
     }
@@ -1176,8 +1315,9 @@ pub mod runtime {
         with_manager(|manager| manager.relayout(bounds));
     }
 
-    pub fn set_modal_open(open: bool) {
+    pub fn set_modal_open(app_handle: &AppHandle, open: bool) {
         with_manager(|manager| manager.set_modal_open(open));
+        refresh_focus(app_handle);
     }
 
     /// `manager.host` is a private field of the parent module's
@@ -1264,6 +1404,19 @@ pub mod runtime {
         let service_id = with_manager(|manager| manager.click_toast(&state, toast_id, sink))
             .flatten()
             .ok_or("toast not found or already activated")?;
+        emit_inbox_change(app_handle);
+        crate::badges::sync_shell_badges(app_handle);
+        let _ = app_handle.emit("service-activated", service_id);
+        Ok(())
+    }
+
+    pub fn open_inbox_entry(app_handle: &AppHandle, entry_id: u64) -> Result<(), &'static str> {
+        let state = app_handle.state::<AppState>();
+        let sink = event_sink(app_handle.clone());
+        let service_id = with_manager(|manager| manager.open_inbox_entry(&state, entry_id, sink))
+            .flatten()
+            .ok_or("that notification is no longer in the inbox")?;
+        emit_inbox_change(app_handle);
         crate::badges::sync_shell_badges(app_handle);
         let _ = app_handle.emit("service-activated", service_id);
         Ok(())
@@ -1967,6 +2120,239 @@ mod tests {
             }
             _ => false,
         }));
+    }
+
+    /// Two loaded services with the first one showing.
+    fn inbox_fixture() -> (
+        tempfile::TempDir,
+        AppState,
+        ServiceManager<FakeHost>,
+        ServiceId,
+        ServiceId,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let (a, b) = (service(true), service(true));
+        let mut cfg = pingilot_core::config::Config::default();
+        let mut ws = Workspace::new("Home");
+        ws.service_ids = vec![a.id, b.id];
+        cfg.workspaces.push(ws);
+        cfg.services = vec![a.clone(), b.clone()];
+        pingilot_core::config::save(&path, &cfg).expect("save");
+        let state = AppState::load(path);
+        let mut manager = fake_manager();
+        manager.activate(&state, a.id, no_sink());
+        manager.handle_host_event(&state, a.id, HostEvent::NavigationCompleted);
+        manager.preload(&state, b.id, no_sink());
+        manager.handle_host_event(&state, b.id, HostEvent::NavigationCompleted);
+        (dir, state, manager, a.id, b.id)
+    }
+
+    fn notify_from(
+        manager: &mut ServiceManager<FakeHost>,
+        state: &AppState,
+        id: ServiceId,
+        body: &str,
+        tag: Option<&str>,
+    ) {
+        let message = serde_json::json!({
+            "ch": "pingilot", "v": 1, "type": "notification",
+            "title": "Alice", "body": body, "tag": tag, "silent": false,
+        })
+        .to_string();
+        manager.handle_host_event(state, id, HostEvent::WebMessageReceived { message });
+    }
+
+    /// (body, read, held by do not disturb), newest first.
+    fn inbox_rows(state: &AppState) -> Vec<(String, bool, bool)> {
+        state.with_inbox(|inbox| {
+            inbox
+                .list()
+                .map(|e| (e.body.clone(), e.read, e.held_by_dnd))
+                .collect()
+        })
+    }
+
+    #[test]
+    fn inbox_records_what_was_missed() {
+        let (_dir, state, mut manager, a, b) = inbox_fixture();
+
+        // On screen: not missed. Another service: missed.
+        notify_from(&mut manager, &state, a, "seen", None);
+        assert!(inbox_rows(&state).is_empty());
+        notify_from(&mut manager, &state, b, "one", None);
+        assert_eq!(state.take_inbox_change(), Some(1));
+
+        // The toast rule drops a second untagged one within 2 s, the inbox keeps it.
+        notify_from(&mut manager, &state, b, "two", None);
+        assert_eq!(manager.drain_toasts().len(), 2, "a's toast and b's first");
+
+        // Do not disturb shows nothing but keeps the text.
+        state.set_dnd_enabled(true);
+        notify_from(&mut manager, &state, b, "quiet", Some("q"));
+        assert!(manager.drain_toasts().is_empty());
+        state.set_dnd_enabled(false);
+
+        // Muted services are left out.
+        let muted = NotificationPrefs {
+            enabled: false,
+            sound: true,
+            show_content: true,
+        };
+        assert!(manager.set_notifications_enabled(&state, b, muted));
+        notify_from(&mut manager, &state, b, "muted", Some("m"));
+
+        assert_eq!(
+            inbox_rows(&state),
+            [
+                ("quiet".to_string(), false, true),
+                ("two".to_string(), false, false),
+                ("one".to_string(), false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn inbox_counts_the_active_service_as_missed_when_covered_or_unfocused() {
+        let (_dir, state, mut manager, a, _b) = inbox_fixture();
+        manager.set_window_focused(false);
+        notify_from(&mut manager, &state, a, "away", Some("1"));
+        manager.set_window_focused(true);
+        manager.set_modal_open(true);
+        notify_from(&mut manager, &state, a, "covered", Some("2"));
+
+        manager.mark_on_screen_read(&state);
+        assert_eq!(state.with_inbox(|i| i.unread_count()), 2, "still covered");
+        manager.set_modal_open(false);
+        manager.mark_on_screen_read(&state);
+        assert_eq!(state.with_inbox(|i| i.unread_count()), 0);
+        assert_eq!(inbox_rows(&state).len(), 2, "read entries stay");
+    }
+
+    #[test]
+    fn opening_a_service_marks_only_its_entries_read() {
+        let (_dir, state, mut manager, a, b) = inbox_fixture();
+        manager.set_window_focused(false);
+        notify_from(&mut manager, &state, a, "from a", None);
+        notify_from(&mut manager, &state, b, "from b", None);
+        manager.activate(&state, b, no_sink());
+        assert_eq!(
+            inbox_rows(&state),
+            [
+                ("from b".to_string(), true, false),
+                ("from a".to_string(), false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn opening_an_entry_goes_to_the_exact_notification_or_only_the_service() {
+        let (_dir, state, mut manager, a, b) = inbox_fixture();
+        let clicks = |manager: &ServiceManager<FakeHost>| -> Vec<String> {
+            manager
+                .host
+                .calls
+                .iter()
+                .filter_map(|c| match c {
+                    HostCall::ExecuteScript(_, code) if code.contains("notificationClick") => {
+                        Some(code.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let newest = |state: &AppState| state.with_inbox(|i| i.list().next().map(|e| e.id));
+
+        // Tagged: the click is passed on, strictly.
+        notify_from(&mut manager, &state, b, "one", Some("chat-1"));
+        let id = newest(&state).expect("entry");
+        assert_eq!(
+            manager.open_inbox_entry(&state, id, no_sink()),
+            Some(b),
+            "opens the service"
+        );
+        assert_eq!(manager.active, Some(b));
+        assert_eq!(state.with_inbox(|i| i.unread_count()), 0);
+        let sent = clicks(&manager);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("chat-1") && sent[0].contains(r#""strict":true"#));
+
+        // Untagged: which notification it was is unknown, so only the service opens.
+        manager.activate(&state, a, no_sink());
+        notify_from(&mut manager, &state, b, "two", None);
+        let id = newest(&state).expect("entry");
+        assert_eq!(manager.open_inbox_entry(&state, id, no_sink()), Some(b));
+        assert_eq!(clicks(&manager).len(), 1);
+
+        // A native notification that is still alive is clicked through WebView2.
+        manager.activate(&state, a, no_sink());
+        manager.handle_host_event(
+            &state,
+            b,
+            HostEvent::NotificationReceived {
+                notification_id: 42,
+                title: "Alice".into(),
+                body: "native".into(),
+                tag: Some("n".into()),
+                silent: false,
+            },
+        );
+        let id = newest(&state).expect("entry");
+        manager.open_inbox_entry(&state, id, no_sink());
+        assert!(
+            manager
+                .host
+                .calls
+                .contains(&HostCall::ReportNotificationClicked(b, 42))
+        );
+
+        // The page was unloaded since: nothing to pass on.
+        manager.activate(&state, a, no_sink());
+        notify_from(&mut manager, &state, b, "three", Some("chat-3"));
+        state.set_lifecycle(b, Lifecycle::Unloaded);
+        let id = newest(&state).expect("entry");
+        assert_eq!(manager.open_inbox_entry(&state, id, no_sink()), Some(b));
+        assert_eq!(clicks(&manager).len(), 1);
+
+        assert_eq!(manager.open_inbox_entry(&state, 999, no_sink()), None);
+    }
+
+    #[test]
+    fn hiding_content_keeps_real_text_out_of_the_inbox() {
+        let (_dir, state, mut manager, _a, b) = inbox_fixture();
+        notify_from(&mut manager, &state, b, "secret", Some("1"));
+        let hidden = NotificationPrefs {
+            show_content: false,
+            ..NotificationPrefs::default()
+        };
+        assert!(state.set_service_notifications(b, hidden));
+        manager.scrub_inbox_if_hidden(&state, b);
+        state.set_dnd_enabled(true);
+        notify_from(&mut manager, &state, b, "also secret", Some("2"));
+        assert_eq!(
+            inbox_rows(&state),
+            [
+                ("New message".to_string(), false, true),
+                ("New message".to_string(), false, false),
+            ]
+        );
+        state.with_inbox(|i| assert!(i.list().all(|e| e.title != "Alice")));
+    }
+
+    #[test]
+    fn disabling_or_removing_a_service_drops_its_entries() {
+        let (_dir, state, mut manager, a, b) = inbox_fixture();
+        manager.set_window_focused(false);
+        notify_from(&mut manager, &state, a, "from a", None);
+        notify_from(&mut manager, &state, b, "from b", None);
+        manager
+            .set_service_enabled(&state, b, false, no_sink())
+            .expect("disable");
+        assert_eq!(inbox_rows(&state).len(), 1);
+        manager
+            .remove_service(&state, a, no_sink())
+            .expect("remove");
+        assert!(inbox_rows(&state).is_empty());
     }
 
     #[test]

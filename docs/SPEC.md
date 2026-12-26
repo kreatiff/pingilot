@@ -530,6 +530,17 @@ Keep each `ICoreWebView2Notification` in a map keyed by toast id. Drop entries o
 
 **Toast identity**: toasts need an AppUserModelID. The installer creates a Start menu shortcut with the app's identifier. In dev builds, set the AUMID explicitly and document the one-time shortcut setup in `CLAUDE.md`.
 
+### Notification inbox
+
+A list of the notifications that arrived while the user was not looking at that service, opened from the rail. Rules live in `pingilot-core::inbox`.
+
+- **Recorded**: every toast shown, and everything do not disturb held back, unless the service was on screen (window focused, service active, no Pingilot screen covering it). Services with notifications off are not recorded.
+- **Repeats**: same service and same non-empty tag replaces the entry, moves it to the top, marks it unread and adds one to its count. The same text from the same service and tag within 2 seconds is one notification.
+- **Read**: opening the service, or bringing it back on screen, marks its entries read. They stay listed until dismissed or cleared. Disabling or removing the service deletes them.
+- **Opening an entry** activates the service and passes the click to the page only when it still has that exact notification (matched by tag, or the live native object), never a different one.
+- **Privacy**: memory only, gone when Pingilot quits, never written, exported or logged. With `show_content` off only the service name and "New message" are stored, and turning it off rewrites the entries already there. Events to the sidebar carry the unread count only.
+- **Limits**: 200 entries, 50 per service, title 100 characters, body 200. The oldest goes first.
+
 ## Permissions, navigation and user agent
 
 Pingilot decides every permission, popup and outside link itself, per service, and stores the decisions in `config.json`. Nothing is persisted in WebView2 profiles.

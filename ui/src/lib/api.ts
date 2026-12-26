@@ -361,6 +361,52 @@ export async function simulateToastClick(toastId: number): Promise<void> {
   await invoke('simulate_toast_click', { toastId });
 }
 
+/** A missed notification. `title` and `body` are untrusted page text. */
+export interface InboxEntry {
+  id: number;
+  serviceId: string;
+  title: string;
+  body: string;
+  receivedAtMs: number;
+  count: number;
+  heldByDnd: boolean;
+  read: boolean;
+}
+
+/** Newest first. */
+export async function listInbox(): Promise<InboxEntry[]> {
+  try {
+    return await invoke<InboxEntry[]>('list_inbox');
+  } catch {
+    return [];
+  }
+}
+
+export async function openInboxEntry(entryId: number): Promise<void> {
+  await invoke('open_inbox_entry', { entryId });
+}
+
+export async function dismissInboxEntry(entryId: number): Promise<void> {
+  await invoke('dismiss_inbox_entry', { entryId });
+}
+
+export async function clearInbox(): Promise<void> {
+  await invoke('clear_inbox');
+}
+
+/** `changed` gets the unread count; fetch the entries with `listInbox`. `activated` fires when
+ * Rust put a service on screen, which covers the inbox. */
+export async function onInboxEvents(
+  changed: (unread: number) => void,
+  activated: () => void,
+): Promise<UnlistenFn> {
+  const unlisten = await Promise.all([
+    listen<number>('inbox-changed', (event) => changed(event.payload)),
+    listen('service-activated', activated),
+  ]);
+  return () => unlisten.forEach((fn) => fn());
+}
+
 /** Resolves once all listeners are attached; call the returned function to
  * detach them (e.g. on component destroy). */
 export async function onServiceEvents(onChange: () => void): Promise<UnlistenFn> {

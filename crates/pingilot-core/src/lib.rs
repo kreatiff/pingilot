@@ -14,6 +14,7 @@ pub mod config;
 pub mod credentials;
 pub mod downloads;
 pub mod host;
+pub mod inbox;
 pub mod lifecycle;
 pub mod navigation;
 pub mod notify;

@@ -17,6 +17,7 @@ use pingilot_core::badges::{Unread, parse_title, total as total_badges};
 use pingilot_core::config::{
     self, Config, Decision, LoadSource, NotificationPrefs, PermissionKind, ResourcePolicy,
 };
+use pingilot_core::inbox::Inbox;
 use pingilot_core::lifecycle::Lifecycle;
 use serde::Serialize;
 
@@ -103,6 +104,8 @@ pub struct AppState {
     config: RwLock<Config>,
     runtime: RwLock<HashMap<ServiceId, ServiceRuntime>>,
     pending_prompts: RwLock<Vec<PendingPermissionPrompt>>,
+    /// Missed notifications. Memory only: never save or log it.
+    inbox: Mutex<Inbox>,
     /// The currently active service, kept here (not only in the
     /// UI-thread-only `ServiceManager`) so read-only commands like
     /// `list_services` can answer from any thread without a main-thread
@@ -173,6 +176,7 @@ impl AppState {
             config: RwLock::new(loaded.config),
             runtime: RwLock::new(runtime),
             pending_prompts: RwLock::new(Vec::new()),
+            inbox: Mutex::new(Inbox::default()),
             active: RwLock::new(None),
             active_workspace: RwLock::new(None),
             recipes,
@@ -181,6 +185,17 @@ impl AppState {
 
     pub fn recipes(&self) -> &RecipeCatalog {
         &self.recipes
+    }
+
+    /// Read or change the inbox. Call `take_inbox_change` afterwards to tell the UI.
+    pub fn with_inbox<R>(&self, f: impl FnOnce(&mut Inbox) -> R) -> R {
+        let mut inbox = recover(self.inbox.lock());
+        f(&mut inbox)
+    }
+
+    /// The unread count, if the inbox changed since the last call.
+    pub fn take_inbox_change(&self) -> Option<usize> {
+        self.with_inbox(|inbox| inbox.take_changed().then(|| inbox.unread_count()))
     }
 
     pub fn read_config(&self) -> RwLockReadGuard<'_, Config> {
@@ -283,12 +298,15 @@ impl AppState {
             entry.unread = Unread::ZERO;
             entry.dialog_title = None;
             entry.page_title = None;
+            drop(guard);
+            self.with_inbox(|inbox| inbox.remove_service(id));
         }
     }
 
-    /// Drop a removed service's runtime entry.
+    /// Drop a removed service's runtime entry and its inbox entries.
     pub fn forget_runtime(&self, id: ServiceId) {
         recover(self.runtime.write()).remove(&id);
+        self.with_inbox(|inbox| inbox.remove_service(id));
     }
 
     /// Ids of every service that currently has a webview.

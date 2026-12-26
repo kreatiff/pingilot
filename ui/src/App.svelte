@@ -15,6 +15,12 @@
     setModalOpen,
     onServiceEvents,
     onM3Events,
+    listInbox,
+    openInboxEntry,
+    dismissInboxEntry,
+    clearInbox,
+    onInboxEvents,
+    type InboxEntry,
     getDnd,
     setDnd,
     listPermissionPrompts,
@@ -85,7 +91,11 @@
     type UnlistenFn,
   } from './lib/api';
   import { formatBytes, formatDiagnostics, formatIdle } from './lib/diagnostics';
+  import Inbox from './lib/Inbox.svelte';
+  import { inboxBadge } from './lib/inbox';
   import AddCatalog from './lib/AddCatalog.svelte';
+  import Onboarding from './lib/Onboarding.svelte';
+  import { markOnboardingDone, shouldShowOnboarding } from './lib/onboarding';
   import AppSettingsScreen from './lib/AppSettings.svelte';
   import ServiceSettingsScreen from './lib/ServiceSettings.svelte';
   import RailFolder from './lib/RailFolder.svelte';
@@ -127,6 +137,7 @@
   let modalError = $state<string | null>(null);
 
   let showAddForm = $state(false);
+  let showOnboarding = $state(false);
   let recipeSearch = $state('');
   let selectedRecipe = $state<RecipeSummary | 'custom' | null>(null);
 
@@ -148,6 +159,7 @@
   let unlistenImported: UnlistenFn | null = null;
   let unlistenBar: UnlistenFn | null = null;
   let unlistenM3: UnlistenFn | null = null;
+  let unlistenInbox: UnlistenFn | null = null;
   let unlistenShortcut: UnlistenFn | null = null;
   let unlistenMenu: UnlistenFn | null = null;
   let unlistenUpdate: UnlistenFn | null = null;
@@ -226,6 +238,45 @@
   let suppressClick = false;
   let modalOpenSent = false;
 
+  // Notification inbox. The entries are only fetched while the screen is open.
+  let showInbox = $state(false);
+  let inboxUnread = $state(0);
+  let inboxEntries = $state<InboxEntry[]>([]);
+  let inboxError = $state<string | null>(null);
+
+  async function toggleInbox(open: boolean) {
+    if (!open) {
+      showInbox = false;
+      inboxEntries = [];
+      await syncModalState();
+      return;
+    }
+    afterEditors(() => {
+      void (async () => {
+        closeOverlays('inbox');
+        inboxError = null;
+        [inboxEntries, allServices] = await Promise.all([listInbox(), listAllServices()]);
+        showInbox = true;
+        await syncModalState();
+      })();
+    });
+  }
+
+  async function onOpenInboxEntry(entry: InboxEntry) {
+    try {
+      // Rust shows the service; the service-activated event then closes this screen.
+      await openInboxEntry(entry.id);
+    } catch (err) {
+      inboxError = String(err);
+      inboxEntries = await listInbox();
+    }
+  }
+
+  async function onDismissInboxEntry(entry: InboxEntry) {
+    await dismissInboxEntry(entry.id);
+    inboxEntries = await listInbox();
+  }
+
   // Quick switcher (Ctrl+Shift+K)
   let showSwitcher = $state(false);
   let switcherQuery = $state('');
@@ -275,12 +326,16 @@
     switcherIndex = 0;
   }
 
-  type Screen = 'addForm' | 'settings' | 'switcher' | 'workspaceEdit' | 'serviceSettings';
+  type Screen = 'inbox' | 'addForm' | 'settings' | 'switcher' | 'workspaceEdit' | 'serviceSettings';
 
   /** Close every screen except `keep`, so only one is ever open. */
   function closeOverlays(keep: Screen | null = null) {
     if (keep !== 'addForm') {
       showAddForm = false;
+    }
+    if (keep !== 'inbox') {
+      showInbox = false;
+      inboxEntries = [];
     }
     if (keep !== 'settings') showSettings = false;
     if (keep !== 'switcher') showSwitcher = false;
@@ -347,6 +402,12 @@
       modalError = String(err);
     }
     workspaceEditId = null;
+    if (showInbox) {
+      // Rust may already have put a service on top of the inbox.
+      showInbox = false;
+      inboxEntries = [];
+      modalOpenSent = false;
+    }
     await refresh();
   }
 
@@ -405,6 +466,7 @@
 
   async function syncModalState() {
     const want =
+      showOnboarding ||
       showAddForm ||
       settingsService !== null ||
       permissionPrompts.length > 0 ||
@@ -414,6 +476,7 @@
       importPreview !== null ||
       pickerBar !== null ||
       showSwitcher ||
+      showInbox ||
       workspaceEditId !== null ||
       showSettings;
     if (want !== modalOpenSent) {
@@ -454,6 +517,7 @@
     dnd = loadedDnd;
     permissionPrompts = loadedPrompts;
     await refresh();
+    showOnboarding = shouldShowOnboarding(allServices.length);
     await syncModalState();
     hideSplash();
     // Tell Rust the UI is up (it then shows the window). Not tied to a frame: a window that is
@@ -462,6 +526,21 @@
 
     unlisten = await onServiceEvents(refresh);
     unlistenWorkspaces = await onWorkspacesChanged(refresh);
+    unlistenInbox = await onInboxEvents(
+      async (unread) => {
+        inboxUnread = unread;
+        if (showInbox) inboxEntries = await listInbox();
+      },
+      () => {
+        if (!showInbox) return;
+        // Rust already put the service on top of this screen (entry, toast or rail click).
+        showInbox = false;
+        inboxEntries = [];
+        modalOpenSent = false;
+        void syncModalState();
+      },
+    );
+    inboxUnread = (await listInbox()).filter((e) => !e.read).length;
     unlistenShortcut = await onShortcut(async (kind) => {
       if (kind === 'quick-switcher') {
         await toggleSwitcher(!showSwitcher);
@@ -535,6 +614,7 @@
   onDestroy(() => {
     unlisten?.();
     unlistenM3?.();
+    unlistenInbox?.();
     unlistenShortcut?.();
     unlistenMenu?.();
     unlistenBrowser?.();
@@ -561,6 +641,7 @@
       if (serviceSettingsRef) serviceSettingsRef.guarded(close);
       else close();
     } else if (showSwitcher) void toggleSwitcher(false);
+    else if (showInbox) void toggleInbox(false);
     else if (showSettings) {
       const close = () => void toggleSettings(false);
       if (appSettingsRef) appSettingsRef.guarded(close);
@@ -773,6 +854,22 @@
     observer.observe(servicesEl);
     return () => observer.disconnect();
   });
+
+  /** Finish (or skip) the first-run walkthrough and go straight to Add Service. */
+  async function finishOnboarding() {
+    markOnboardingDone();
+    showOnboarding = false;
+    await openAddForm();
+  }
+
+  /** Settings → About → Show welcome tour. Ends at Add Service, like the first run. */
+  function replayOnboarding() {
+    afterEditors(() => {
+      closeOverlays();
+      showOnboarding = true;
+      void syncModalState();
+    });
+  }
 
   async function toggleAddForm(open: boolean, workspaceId?: string) {
     if (!open) {
@@ -1168,6 +1265,18 @@
   />
 {/if}
 
+{#if showInbox}
+  <Inbox
+    entries={inboxEntries}
+    services={allServices}
+    error={inboxError}
+    onopen={onOpenInboxEntry}
+    ondismiss={onDismissInboxEntry}
+    onclear={() => clearInbox()}
+    onclose={() => toggleInbox(false)}
+  />
+{/if}
+
 <div class="shell">
   <nav class="rail" aria-label="Rail">
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -1216,6 +1325,23 @@
     </div>
     <div class="rail-divider" aria-hidden="true"></div>
     <div class="rail-footer">
+      <button
+        class="rail-btn"
+        type="button"
+        data-testid="inbox-btn"
+        title="Inbox"
+        aria-label={inboxUnread > 0 ? `Inbox, ${inboxUnread} unread` : 'Inbox'}
+        aria-pressed={showInbox}
+        onclick={() => toggleInbox(!showInbox)}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="4" y="4" width="16" height="16" rx="2" />
+          <path d="M4 13h3l3 3h4l3-3h3" />
+        </svg>
+        {#if inboxUnread > 0}
+          <span class="rail-badge" aria-hidden="true">{inboxBadge(inboxUnread)}</span>
+        {/if}
+      </button>
       <button
         class="rail-btn"
         class:dnd-active={dnd.enabled}
@@ -1512,6 +1638,8 @@
       {/if}
       </div>
     </div>
+  {:else if showOnboarding}
+    <Onboarding ondone={finishOnboarding} />
   {:else if pickerBar}
     <div class="add-dialog switcher" role="dialog" aria-label="Choose a login" data-testid="login-picker">
       <div class="dialog-header">
@@ -1919,6 +2047,11 @@
       {/if}
     </div>
     <div class="gs-actions">
+      <button type="button" class="gs-ghost" data-testid="show-welcome-tour" onclick={replayOnboarding}>
+        Show welcome tour
+      </button>
+    </div>
+    <div class="gs-actions">
       <button type="button" class="gs-ghost" data-testid="show-licenses" onclick={toggleLicenses}>
         {licensesText === null ? 'Show third-party licences' : 'Hide third-party licences'}
       </button>
@@ -2033,6 +2166,7 @@
     gap: 4px;
   }
   .rail-btn {
+    position: relative;
     width: 44px;
     height: 34px;
     box-sizing: border-box;
@@ -2047,6 +2181,21 @@
     transition:
       background-color var(--t) ease,
       color var(--t) ease;
+  }
+  .rail-badge {
+    position: absolute;
+    top: 0;
+    right: 0;
+    min-width: 16px;
+    box-sizing: border-box;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
   }
   .rail-btn svg {
     width: 18px;

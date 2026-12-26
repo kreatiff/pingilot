@@ -199,13 +199,36 @@ impl<H: WebviewHost> ServiceManager<H> {
         }
     }
 
-    /// User pressed Reload on a crashed or unresponsive service.
-    pub fn reload_service(&mut self, state: &AppState, id: ServiceId) {
+    /// Refresh the page the service is on (Ctrl+R / F5): same address, same place in the app.
+    pub fn refresh_service(&mut self, state: &AppState, id: ServiceId) {
         self.res.crash.reset(id);
         self.res.reload_due.retain(|(_, other)| *other != id);
         state.update_runtime(id, |rt| rt.unresponsive = false);
         self.drive(state, id, lifecycle::Event::Reload, no_sink());
         self.res.notices.push(UiNotice::StateChanged(id));
+    }
+
+    /// Reload the service from its home address (the right-click "Reload" and the crash and
+    /// "Not responding" prompts). A service stranded on a sign-in or error page gets back in.
+    pub fn reload_service(&mut self, state: &AppState, id: ServiceId) {
+        self.refresh_service(state, id);
+        if !state.lifecycle(id).has_webview() {
+            return;
+        }
+        let home = state
+            .read_config()
+            .services
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.url.clone());
+        if let Some(url) = home
+            && let Err(err) = self.host.navigate(id, &url)
+        {
+            tracing::warn!(
+                ?err,
+                "ServiceManager: could not load the service's home page"
+            );
+        }
     }
 
     /// User chose Wait on the "Not responding" prompt.
@@ -645,6 +668,27 @@ mod tests {
         // The user's Reload still works.
         f.manager.reload_service(&f.state, f.a);
         assert_eq!(f.state.lifecycle(f.a), Lifecycle::Loading);
+    }
+
+    #[test]
+    fn reload_goes_to_the_home_page_but_refresh_stays_put() {
+        let mut f = fixture();
+        let home = f.state.read_config().services[0].url.clone();
+        let id = f.state.read_config().services[0].id;
+        f.manager.refresh_service(&f.state, id);
+        assert!(
+            !f.manager
+                .host
+                .calls
+                .iter()
+                .any(|c| matches!(c, HostCall::Navigate(..))),
+            "refresh keeps the current page"
+        );
+        f.manager.reload_service(&f.state, id);
+        assert!(
+            f.manager.host.calls.contains(&HostCall::Navigate(id, home)),
+            "reload returns to the service's own address"
+        );
     }
 
     #[test]

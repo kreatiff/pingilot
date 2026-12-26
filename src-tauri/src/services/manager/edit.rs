@@ -80,6 +80,8 @@ impl<H: WebviewHost> ServiceManager<H> {
             .iter()
             .find(|s| s.id == id)
             .is_some_and(|s| s.enabled);
+        // The import may have turned "show content" off.
+        self.scrub_inbox_if_hidden(state, id);
         if !was_loaded {
             state.set_lifecycle(
                 id,

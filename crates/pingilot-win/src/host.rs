@@ -100,10 +100,10 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    GetClientRect, HWND_TOP, IsWindow, MoveWindow, RegisterClassExW, SW_HIDE, SW_SHOWNA,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, SetWindowTextW,
-    ShowWindow, WM_DESTROY, WM_POWERBROADCAST, WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetClientRect, GetForegroundWindow, HWND_TOP, IsWindow,
+    MoveWindow, RegisterClassExW, SW_HIDE, SW_SHOWNA, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SetWindowPos, SetWindowTextW, ShowWindow, WM_DESTROY, WM_POWERBROADCAST, WM_SIZE,
+    WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR};
 
@@ -268,6 +268,29 @@ impl Host {
 
     pub fn scale_factor(&self) -> f64 {
         *self.scale_factor.borrow()
+    }
+
+    /// Whether the main window is the one the user is working in. True as well when a
+    /// service webview (a child window) has the keyboard focus.
+    pub fn is_window_foreground(&self) -> bool {
+        // SAFETY: takes no arguments and only returns a handle, which may be null.
+        unsafe { GetForegroundWindow() == self.main_hwnd }
+    }
+
+    /// Flash the taskbar button a few times. The caller decides whether the window is focused:
+    /// tao's `request_user_attention` skips the flash when the window is merely the active one
+    /// of its own thread, which can be true while another app is in front.
+    pub fn flash_taskbar(&self) {
+        let info = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd: self.main_hwnd,
+            dwFlags: FLASHW_TRAY,
+            uCount: 4,
+            dwTimeout: 0,
+        };
+        // SAFETY: `info` is fully initialised with its real size and outlives the call. The
+        // return value is the previous caption state, not an error.
+        let _ = unsafe { FlashWindowEx(&info) };
     }
 }
 
