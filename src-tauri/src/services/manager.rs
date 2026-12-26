@@ -485,10 +485,11 @@ impl<H: WebviewHost> ServiceManager<H> {
                 self.pending_toasts.push((toast_id, id, spec));
             }
             NotifyOutcome::Suppressed {
+                reason,
                 flash_taskbar,
                 report_closed,
             } => {
-                tracing::debug!(?id, flash_taskbar, "notify: suppressed");
+                tracing::debug!(?id, ?reason, flash_taskbar, "notify: suppressed");
                 if flash_taskbar {
                     self.pending_taskbar_flashes = self.pending_taskbar_flashes.saturating_add(1);
                 }

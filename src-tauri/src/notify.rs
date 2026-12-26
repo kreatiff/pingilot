@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use pingilot_core::ServiceId;
 use pingilot_core::notify::{
-    DEDUP_WINDOW_MS, NotifyDecision, NotifyInput, ToastSpec, evaluate_notification,
+    DEDUP_WINDOW_MS, NotifyDecision, NotifyInput, SuppressReason, ToastSpec, evaluate_notification,
 };
 
 use crate::state::AppState;
@@ -55,6 +55,7 @@ pub enum NotifyOutcome {
         report_shown: Option<u64>,
     },
     Suppressed {
+        reason: SuppressReason,
         flash_taskbar: bool,
         report_closed: Option<u64>,
     },
@@ -96,7 +97,9 @@ impl NotificationManager {
         let (service_name, prefs, dnd, flash_taskbar_setting, recipe_has_sound) = {
             let cfg = state.read_config();
             let Some(svc) = cfg.services.iter().find(|s| s.id == service_id) else {
+                // Removed while its last messages were still queued: treat it as muted.
                 return NotifyOutcome::Suppressed {
+                    reason: SuppressReason::Muted,
                     flash_taskbar: false,
                     report_closed: source.native_id(),
                 };
@@ -153,7 +156,11 @@ impl NotificationManager {
                     report_shown,
                 }
             }
-            NotifyDecision::Suppress { flash_taskbar } => NotifyOutcome::Suppressed {
+            NotifyDecision::Suppress {
+                reason,
+                flash_taskbar,
+            } => NotifyOutcome::Suppressed {
+                reason,
                 flash_taskbar,
                 report_closed: source.native_id(),
             },
@@ -420,6 +427,7 @@ mod tests {
         assert_eq!(
             dnd_out,
             NotifyOutcome::Suppressed {
+                reason: SuppressReason::Dnd,
                 flash_taskbar: true,
                 report_closed: Some(13),
             }
@@ -452,6 +460,7 @@ mod tests {
         assert_eq!(
             mute_out,
             NotifyOutcome::Suppressed {
+                reason: SuppressReason::Muted,
                 flash_taskbar: false,
                 report_closed: Some(14),
             }

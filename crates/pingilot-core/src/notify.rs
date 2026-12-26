@@ -38,8 +38,19 @@ pub struct ToastSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotifyDecision {
     Show(ToastSpec),
-    Suppress { flash_taskbar: bool },
+    Suppress {
+        reason: SuppressReason,
+        flash_taskbar: bool,
+    },
     Deduplicate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuppressReason {
+    /// Notifications are off for this service.
+    Muted,
+    /// Do not disturb is on, manually or by schedule.
+    Dnd,
 }
 
 pub struct NotifyInput<'a> {
@@ -60,6 +71,7 @@ pub struct NotifyInput<'a> {
 pub fn evaluate_notification(input: &NotifyInput<'_>) -> NotifyDecision {
     if !input.prefs.enabled {
         return NotifyDecision::Suppress {
+            reason: SuppressReason::Muted,
             flash_taskbar: false,
         };
     }
@@ -67,6 +79,7 @@ pub fn evaluate_notification(input: &NotifyInput<'_>) -> NotifyDecision {
     let want_flash = !input.window_focused && input.flash_taskbar_setting;
     if is_dnd_active(input.dnd, input.minute_of_day) {
         return NotifyDecision::Suppress {
+            reason: SuppressReason::Dnd,
             flash_taskbar: want_flash,
         };
     }
@@ -75,14 +88,12 @@ pub fn evaluate_notification(input: &NotifyInput<'_>) -> NotifyDecision {
         return NotifyDecision::Deduplicate;
     }
 
-    let (title, body) = if input.prefs.show_content {
-        (
-            input.raw_title.to_string(),
-            truncate_chars(input.raw_body, MAX_BODY_CHARS),
-        )
-    } else {
-        (input.service_name.to_string(), "New message".to_string())
-    };
+    let (title, body) = display_text(
+        input.prefs,
+        input.service_name,
+        input.raw_title,
+        input.raw_body,
+    );
 
     let silent = input.raw_silent || !input.prefs.sound || input.recipe_has_notification_sound;
 
@@ -92,6 +103,24 @@ pub fn evaluate_notification(input: &NotifyInput<'_>) -> NotifyDecision {
         silent,
         flash_taskbar: want_flash,
     })
+}
+
+/// The title and body the user may see, after the "show content" privacy rule.
+/// Toasts and the inbox both use this, so they cannot disagree.
+pub fn display_text(
+    prefs: &NotificationPrefs,
+    service_name: &str,
+    raw_title: &str,
+    raw_body: &str,
+) -> (String, String) {
+    if prefs.show_content {
+        (
+            raw_title.to_string(),
+            truncate_chars(raw_body, MAX_BODY_CHARS),
+        )
+    } else {
+        (service_name.to_string(), "New message".to_string())
+    }
 }
 
 pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -132,6 +161,7 @@ mod tests {
         assert_eq!(
             evaluate_notification(&base_input(&prefs, &dnd)),
             NotifyDecision::Suppress {
+                reason: SuppressReason::Muted,
                 flash_taskbar: false
             }
         );
@@ -141,6 +171,7 @@ mod tests {
         assert_eq!(
             evaluate_notification(&base_input(&prefs, &dnd)),
             NotifyDecision::Suppress {
+                reason: SuppressReason::Dnd,
                 flash_taskbar: true
             }
         );
