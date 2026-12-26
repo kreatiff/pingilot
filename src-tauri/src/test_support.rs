@@ -1,7 +1,7 @@
 //! Test helpers shared by modules. Compiled for tests only.
 
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Default)]
 struct Buffer(Arc<Mutex<Vec<u8>>>);
@@ -23,6 +23,19 @@ impl Write for Buffer {
 /// Run `f` with every `tracing` event, at any level, collected as text. Returns what `f` returned
 /// and the log text, so a test can check what the app would have written to its log file.
 pub fn capture_logs<R>(f: impl FnOnce() -> R) -> (R, String) {
+    // `tracing` caches per event whether anyone wants it. While only one subscriber exists, it asks
+    // just the thread that reaches the event first, so a parallel test without a subscriber could
+    // switch that event off for this one. A second subscriber that stays alive makes it ask all.
+    static KEEP_ALIVE: OnceLock<tracing::Dispatch> = OnceLock::new();
+    KEEP_ALIVE.get_or_init(|| {
+        tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_writer(std::io::sink)
+                .with_max_level(tracing::Level::TRACE)
+                .finish(),
+        )
+    });
+
     let buffer = Buffer::default();
     let writer = buffer.clone();
     let subscriber = tracing_subscriber::fmt()
