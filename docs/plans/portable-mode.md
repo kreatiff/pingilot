@@ -432,7 +432,7 @@ Already in place from `0c9a083`:
       `pingilot_core::autostart::StartupRegistry` over `HKCU` (`run_value`, `set_run_value`,
       `delete_run_value`, `set_startup_approved_enabled`, `delete_startup_approved`), with
       `// SAFETY:` comments; missing values are not errors. `with_subkeys` lets its tests use
-      scratch keys under `HKCU\Software\Pingilot\Tests`.
+      scratch keys under `HKCU\Software\PingilotTest_*`.
 - [x] `pingilot-core::app_dirs::run_command(exe, args)` quotes the exe path
       (`"E:\My Tools\Pingilot\Pingilot.exe" --minimized`); `classify_run_value(value, exe)`
       returns `Quoted`, `Unquoted { fixed }` or `Other`.

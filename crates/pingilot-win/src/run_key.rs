@@ -240,8 +240,9 @@ mod tests {
     use std::path::Path;
     use windows::Win32::System::Registry::RegDeleteKeyW;
 
-    /// Throwaway keys under `HKCU\Software\Pingilot\Tests`, removed on drop, so the real `Run`
-    /// key is never touched by a test.
+    /// Throwaway keys under a `HKCU\Software\PingilotTest_*` key of its own, removed on drop, so
+    /// the real `Run` key is never touched. Tests must not share a parent key: one test deleting
+    /// it while another creates a key below it fails with Windows error 1018.
     struct Scratch {
         parent: String,
         registry: RegistryRunKey,
@@ -250,7 +251,7 @@ mod tests {
     impl Scratch {
         fn new() -> Self {
             let parent = format!(
-                r"Software\Pingilot\Tests\run_key_{}_{:?}",
+                r"Software\PingilotTest_run_key_{}_{:?}",
                 std::process::id(),
                 std::thread::current().id()
             )
@@ -274,9 +275,6 @@ mod tests {
             Self::delete_key(&format!(r"{}\Run", self.parent));
             Self::delete_key(&format!(r"{}\Approved", self.parent));
             Self::delete_key(&self.parent);
-            // Only succeed when empty, so a parallel test's keys are never removed.
-            Self::delete_key(r"Software\Pingilot\Tests");
-            Self::delete_key(r"Software\Pingilot");
         }
     }
 
