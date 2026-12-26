@@ -642,8 +642,9 @@ pub async fn activate_service(app: AppHandle, id: ServiceId) -> Result<(), Strin
 pub async fn set_modal_open(app: AppHandle, open: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
+        let for_main = app.clone();
         app.run_on_main_thread(move || {
-            crate::services::manager::runtime::set_modal_open(open);
+            crate::services::manager::runtime::set_modal_open(&for_main, open);
         })
         .map_err(|err| err.to_string())
     }
@@ -1115,6 +1116,7 @@ pub async fn update_service_notifications(
                 id,
                 core_prefs.enabled,
             );
+            crate::services::manager::runtime::scrub_inbox_if_hidden(&for_main, id);
         })
         .map_err(|err| err.to_string())?;
     }
