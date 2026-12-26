@@ -14,7 +14,7 @@ Detailed steps live in the per-milestone files under `docs/testing/`.
 - [ ] **Updater signing key.** Add the GitHub secret `TAURI_SIGNING_PRIVATE_KEY` (contents of
   `~/.tauri/pingilot.key`). Back the key up: if it is lost, installed copies can never update.
   The public half is in `src-tauri/tauri.conf.json`.
-- [ ] **Updater end-to-end.** Tag `v0.1.0` and install it, bump `version` in the root
+- [x] **Updater end-to-end.** (Verified on Windows: 0.1.2 updated to 0.1.3.) Tag `v0.1.0` and install it, bump `version` in the root
   `Cargo.toml`, tag `v0.1.1`; within the check interval (or Settings > About > Check for
   updates) the ribbon appears, "Update and restart" installs and relaunches on 0.1.1.
 
