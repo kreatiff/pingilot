@@ -3,7 +3,8 @@
 Goal: a list of the notifications that arrived while you were not looking at that service,
 including the ones do not disturb held back. Click one to go to its service.
 
-Status: in progress on `feat/notification-inbox`. Post-v1 feature: `docs/SPEC.md` gets a new "Notification inbox"
+Status: built on `feat/notification-inbox`; the checks that need the window in front are open, see
+`docs/testing/notification-inbox.md`. Post-v1 feature: `docs/SPEC.md` gets a new "Notification inbox"
 part under "Notifications" in the same commit as the first behaviour change.
 
 ## Starting point (checked in the code)
@@ -91,15 +92,14 @@ cannot disagree. `Suppress` gains a reason (`Muted` or `Dnd`).
 - `services/manager.rs`: record in `evaluate_notification`; mark read in `activate`. Set a
   "changed" flag that `flush_side_effects` turns into one `inbox-changed` event.
 - `services/manager/edit.rs`: drop entries on remove and disable.
-- `app.rs`: handle `WindowEvent::Focused(true)` (not handled today) to mark the on-screen service
-  read.
+- `app.rs`: handle `WindowEvent::Focused` (not handled before) to mark the on-screen service read.
+  Focus is read with `GetForegroundWindow` in `pingilot-win`, and again on each scheduler tick.
 - `ui_api.rs`, registered in `lib.rs`: `list_inbox`, `open_inbox_entry`, `dismiss_inbox_entry`,
   `clear_inbox`. `update_service_notifications` scrubs when content is turned off.
 
 **Opening an entry**
 
-1. If its toast is still active, use the existing `click_toast` path, which also fires the page's
-   click handler.
+1. If its native WebView2 notification is still alive, report the click to it.
 2. Otherwise activate the service. If the entry has a tag and the webview was already loaded, also
    send `notificationClick` with `strict: true`, so the page can open the right conversation.
 3. Otherwise only the service opens.
@@ -154,13 +154,13 @@ mode does nothing instead. Toast clicks keep today's behaviour.
 
 ## Acceptance
 
-- [ ] With do not disturb on, a background service's notification shows no toast and appears in the
+- [x] With do not disturb on, a background service's notification shows no toast and appears in the
       inbox within 1 s.
 - [ ] A notification from the service on screen is not added.
 - [ ] Clicking an entry opens the right service, across workspaces.
-- [ ] Clicking an old tagged entry never fires a different notification's click handler.
-- [ ] With "show content" off, neither the inbox nor a `RUST_LOG=debug` log has the real text.
-- [ ] Removing or disabling a service removes its entries; quitting clears everything.
-- [ ] 300 notifications from one test page (sent below the bridge's 20 messages per second) leave at most 50 entries, and other services' entries stay.
-- [ ] The whole screen works by keyboard.
+- [x] Clicking an old tagged entry never fires a different notification's click handler.
+- [x] With "show content" off, neither the inbox nor a `RUST_LOG=debug` log has the real text.
+- [x] Removing or disabling a service removes its entries; quitting clears everything.
+- [x] 300 notifications from one test page (sent below the bridge's 20 messages per second) leave at most 50 entries, and other services' entries stay.
+- [x] The whole screen works by keyboard.
 - [ ] `cargo xtask ci` passes.
