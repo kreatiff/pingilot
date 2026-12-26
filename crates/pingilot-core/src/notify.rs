@@ -94,7 +94,7 @@ pub fn evaluate_notification(input: &NotifyInput<'_>) -> NotifyDecision {
     })
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         text.to_string()
     } else {
