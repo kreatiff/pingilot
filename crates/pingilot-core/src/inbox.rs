@@ -138,16 +138,9 @@ impl Inbox {
         self.entries.iter().filter(|e| !e.read).count()
     }
 
-    pub fn mark_read(&mut self, id: u64) {
-        self.mark_read_where(|e| e.id == id);
-    }
-
     pub fn mark_service_read(&mut self, service_id: ServiceId) {
-        self.mark_read_where(|e| e.service_id == service_id);
-    }
-
-    fn mark_read_where(&mut self, matches: impl Fn(&InboxEntry) -> bool) {
-        for entry in self.entries.iter_mut().filter(|e| !e.read && matches(e)) {
+        let unread = |e: &&mut InboxEntry| !e.read && e.service_id == service_id;
+        for entry in self.entries.iter_mut().filter(unread) {
             entry.read = true;
             self.changed = true;
         }
@@ -292,8 +285,6 @@ mod tests {
         assert!(inbox.take_changed());
         assert!(!inbox.take_changed());
 
-        inbox.mark_read(1);
-        assert_eq!(inbox.unread_count(), 2);
         inbox.mark_service_read(a);
         assert_eq!(inbox.unread_count(), 1);
         assert_eq!(inbox.list().count(), 3, "read entries stay in the list");

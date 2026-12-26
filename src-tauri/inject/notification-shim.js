@@ -18,8 +18,11 @@
     instances.set('__latest__', instance);
   };
 
-  const fireClick = (tag) => {
-    const target = (tag && instances.get(tag)) || instances.get('__latest__');
+  // `strict` (inbox clicks, possibly hours old): only the notification with that tag. Falling
+  // back to the latest one could open the wrong conversation.
+  const fireClick = (tag, strict) => {
+    const exact = tag ? instances.get(tag) : undefined;
+    const target = strict ? exact : exact || instances.get('__latest__');
     if (!target) return;
     try {
       if (typeof target.dispatchEvent === 'function' && target.__pingilotShim) {
@@ -34,7 +37,7 @@
 
   bridge.onMessage((msg) => {
     if (msg && msg.type === 'notificationClick') {
-      fireClick(msg.tag || '');
+      fireClick(msg.tag || '', msg.strict === true);
     }
   });
 

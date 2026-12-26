@@ -670,16 +670,58 @@ impl<H: WebviewHost> ServiceManager<H> {
                 }
             }
             ClickAction::JsFallback { tag } => {
-                let payload = serde_json::json!({
-                    "ch": "pingilot",
-                    "v": 1,
-                    "type": "notificationClick",
-                    "tag": tag,
-                });
-                let script = format!("window.__pingilot && window.__pingilot._receive({payload});");
-                if let Err(err) = self.host.execute_script(service_id, &script) {
-                    tracing::warn!(?err, "ServiceManager: execute_script failed on toast click");
+                self.send_notification_click(service_id, tag.as_deref(), false);
+            }
+        }
+        Some(service_id)
+    }
+
+    /// Run the page's own click handler for a notification the JS shim caught. `strict` only
+    /// fires for that exact tag; otherwise the shim falls back to the latest notification.
+    fn send_notification_click(&mut self, id: ServiceId, tag: Option<&str>, strict: bool) {
+        let payload = serde_json::json!({
+            "ch": "pingilot",
+            "v": 1,
+            "type": "notificationClick",
+            "tag": tag,
+            "strict": strict,
+        });
+        let script = format!("window.__pingilot && window.__pingilot._receive({payload});");
+        if let Err(err) = self.host.execute_script(id, &script) {
+            tracing::warn!(
+                ?err,
+                "ServiceManager: execute_script failed on notification click"
+            );
+        }
+    }
+
+    /// Open the service an inbox entry came from, and the exact notification when the page
+    /// still has it. Returns `None` when the entry is gone.
+    pub fn open_inbox_entry(
+        &mut self,
+        state: &AppState,
+        entry_id: u64,
+        on_event: HostEventSink,
+    ) -> Option<ServiceId> {
+        let (service_id, tag, toast_id) = state.with_inbox(|inbox| {
+            inbox
+                .get(entry_id)
+                .map(|e| (e.service_id, e.tag.clone(), e.toast_id))
+        })?;
+        let page_was_loaded = state.lifecycle(service_id).has_webview();
+        let action = toast_id
+            .and_then(|toast_id| self.notify.activate_toast(toast_id))
+            .map(|(_, action)| action);
+        // Also marks the service's entries read.
+        self.activate(state, service_id, on_event);
+        // A page that starts now knows nothing about the old notification.
+        if page_was_loaded {
+            if let Some(ClickAction::Native(nid)) = action {
+                if let Err(err) = self.host.report_notification_clicked(service_id, nid) {
+                    tracing::warn!(?err, "ServiceManager: report_notification_clicked failed");
                 }
+            } else if tag.is_some() {
+                self.send_notification_click(service_id, tag.as_deref(), true);
             }
         }
         Some(service_id)
@@ -950,11 +992,8 @@ pub mod runtime {
         emit_inbox_change(app_handle);
     }
 
-    /// Tell the sidebar the inbox changed. Only the unread count goes out, never the text.
-    pub fn emit_inbox_change(app_handle: &AppHandle) {
-        if let Some(unread) = app_handle.state::<AppState>().take_inbox_change() {
-            let _ = app_handle.emit("inbox-changed", unread);
-        }
+    fn emit_inbox_change(app_handle: &AppHandle) {
+        crate::ui_api::emit_inbox_change(app_handle, &app_handle.state::<AppState>());
     }
 
     /// Re-read whether the window is focused; if it is, the service on screen counts as read.
@@ -1365,6 +1404,18 @@ pub mod runtime {
         let service_id = with_manager(|manager| manager.click_toast(&state, toast_id, sink))
             .flatten()
             .ok_or("toast not found or already activated")?;
+        emit_inbox_change(app_handle);
+        crate::badges::sync_shell_badges(app_handle);
+        let _ = app_handle.emit("service-activated", service_id);
+        Ok(())
+    }
+
+    pub fn open_inbox_entry(app_handle: &AppHandle, entry_id: u64) -> Result<(), &'static str> {
+        let state = app_handle.state::<AppState>();
+        let sink = event_sink(app_handle.clone());
+        let service_id = with_manager(|manager| manager.open_inbox_entry(&state, entry_id, sink))
+            .flatten()
+            .ok_or("that notification is no longer in the inbox")?;
         emit_inbox_change(app_handle);
         crate::badges::sync_shell_badges(app_handle);
         let _ = app_handle.emit("service-activated", service_id);
@@ -2192,6 +2243,78 @@ mod tests {
                 ("from a".to_string(), false, false),
             ]
         );
+    }
+
+    #[test]
+    fn opening_an_entry_goes_to_the_exact_notification_or_only_the_service() {
+        let (_dir, state, mut manager, a, b) = inbox_fixture();
+        let clicks = |manager: &ServiceManager<FakeHost>| -> Vec<String> {
+            manager
+                .host
+                .calls
+                .iter()
+                .filter_map(|c| match c {
+                    HostCall::ExecuteScript(_, code) if code.contains("notificationClick") => {
+                        Some(code.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let newest = |state: &AppState| state.with_inbox(|i| i.list().next().map(|e| e.id));
+
+        // Tagged: the click is passed on, strictly.
+        notify_from(&mut manager, &state, b, "one", Some("chat-1"));
+        let id = newest(&state).expect("entry");
+        assert_eq!(
+            manager.open_inbox_entry(&state, id, no_sink()),
+            Some(b),
+            "opens the service"
+        );
+        assert_eq!(manager.active, Some(b));
+        assert_eq!(state.with_inbox(|i| i.unread_count()), 0);
+        let sent = clicks(&manager);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("chat-1") && sent[0].contains(r#""strict":true"#));
+
+        // Untagged: which notification it was is unknown, so only the service opens.
+        manager.activate(&state, a, no_sink());
+        notify_from(&mut manager, &state, b, "two", None);
+        let id = newest(&state).expect("entry");
+        assert_eq!(manager.open_inbox_entry(&state, id, no_sink()), Some(b));
+        assert_eq!(clicks(&manager).len(), 1);
+
+        // A native notification that is still alive is clicked through WebView2.
+        manager.activate(&state, a, no_sink());
+        manager.handle_host_event(
+            &state,
+            b,
+            HostEvent::NotificationReceived {
+                notification_id: 42,
+                title: "Alice".into(),
+                body: "native".into(),
+                tag: Some("n".into()),
+                silent: false,
+            },
+        );
+        let id = newest(&state).expect("entry");
+        manager.open_inbox_entry(&state, id, no_sink());
+        assert!(
+            manager
+                .host
+                .calls
+                .contains(&HostCall::ReportNotificationClicked(b, 42))
+        );
+
+        // The page was unloaded since: nothing to pass on.
+        manager.activate(&state, a, no_sink());
+        notify_from(&mut manager, &state, b, "three", Some("chat-3"));
+        state.set_lifecycle(b, Lifecycle::Unloaded);
+        let id = newest(&state).expect("entry");
+        assert_eq!(manager.open_inbox_entry(&state, id, no_sink()), Some(b));
+        assert_eq!(clicks(&manager).len(), 1);
+
+        assert_eq!(manager.open_inbox_entry(&state, 999, no_sink()), None);
     }
 
     #[test]

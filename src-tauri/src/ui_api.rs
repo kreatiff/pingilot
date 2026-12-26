@@ -1204,6 +1204,86 @@ pub async fn simulate_toast_click(app: AppHandle, toast_id: u64) -> Result<(), S
     }
 }
 
+/// One inbox row. Deliberately no `Debug`: it holds message text.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxEntryDto {
+    id: u64,
+    service_id: ServiceId,
+    title: String,
+    body: String,
+    received_at_ms: u64,
+    count: u32,
+    held_by_dnd: bool,
+    read: bool,
+}
+
+/// The missed notifications, newest first.
+#[tauri::command]
+pub fn list_inbox(state: State<'_, AppState>) -> Vec<InboxEntryDto> {
+    state.with_inbox(|inbox| {
+        inbox
+            .list()
+            .map(|e| InboxEntryDto {
+                id: e.id,
+                service_id: e.service_id,
+                title: e.title.clone(),
+                body: e.body.clone(),
+                received_at_ms: e.received_at_ms,
+                count: e.count,
+                held_by_dnd: e.held_by_dnd,
+                read: e.read,
+            })
+            .collect()
+    })
+}
+
+#[tauri::command]
+pub fn dismiss_inbox_entry(app: AppHandle, state: State<'_, AppState>, entry_id: u64) {
+    state.with_inbox(|inbox| inbox.dismiss(entry_id));
+    emit_inbox_change(&app, &state);
+}
+
+#[tauri::command]
+pub fn clear_inbox(app: AppHandle, state: State<'_, AppState>) {
+    state.with_inbox(|inbox| inbox.clear());
+    emit_inbox_change(&app, &state);
+}
+
+/// Tell the sidebar the inbox changed. Only the unread count goes out, never the text.
+pub fn emit_inbox_change(app: &AppHandle, state: &AppState) {
+    if let Some(unread) = state.take_inbox_change() {
+        let _ = app.emit("inbox-changed", unread);
+    }
+}
+
+/// Go to the service (and the conversation, when the page still knows it) behind an entry.
+#[tauri::command]
+pub async fn open_inbox_entry(app: AppHandle, entry_id: u64) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let for_main = app.clone();
+        app.run_on_main_thread(move || {
+            let res = crate::services::manager::runtime::open_inbox_entry(&for_main, entry_id)
+                .map_err(str::to_string);
+            let _ = tx.send(res);
+        })
+        .map_err(|err| err.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            rx.recv()
+                .map_err(|_| "main thread dropped the inbox click".to_string())?
+        })
+        .await
+        .map_err(|err| err.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, entry_id);
+        Err("service webviews are Windows-only".into())
+    }
+}
+
 #[cfg(test)]
 mod service_name_tests {
     use super::validated_service_name;
