@@ -952,8 +952,8 @@ pub mod runtime {
             );
             crate::notify::show_os_toast(app_handle, toast_id, &spec);
         }
-        if flash && let Some(window) = app_handle.get_webview_window(crate::app::MAIN_WINDOW) {
-            let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+        if flash {
+            with_manager(|m| m.host.flash_taskbar());
         }
         for prompt in prompts {
             let _ = app_handle.emit("permission-requested", &prompt);
