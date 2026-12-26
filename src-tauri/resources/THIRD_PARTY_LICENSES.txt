@@ -285,7 +285,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Covers:
-  - @tauri-apps/api (npm) 2.12.5 [Apache-2.0 OR MIT]
+  - @tauri-apps/api (npm) 2.13.0 [Apache-2.0 OR MIT]
   - tauri 2.11.6 [Apache-2.0 OR MIT]
   - tauri-codegen 2.6.3 [Apache-2.0 OR MIT]
   - tauri-macros 2.6.3 [Apache-2.0 OR MIT]
@@ -318,7 +318,7 @@ MIT License
     SOFTWARE
 
 Covers:
-  - @types/estree (npm) 1.0.10 [MIT]
+  - @types/estree (npm) 1.0.11 [MIT]
 
 ================================================================
 
@@ -500,9 +500,9 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 Covers:
-  - ab_glyph 0.2.32 [Apache-2.0]
+  - ab_glyph 0.2.33 [Apache-2.0]
   - ab_glyph_rasterizer 0.1.10 [Apache-2.0]
-  - owned_ttf_parser 0.25.1 [Apache-2.0]
+  - owned_ttf_parser 0.25.3 [Apache-2.0]
   - sync_wrapper 1.0.2 [Apache-2.0]
 
 ================================================================
@@ -530,7 +530,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 Covers:
-  - acorn (npm) 8.19.0 [MIT]
+  - acorn (npm) 8.19.2 [MIT]
 
 ================================================================
 
@@ -832,8 +832,8 @@ For more information, please refer to <http://unlicense.org/>
 Covers:
   - aho-corasick 1.1.5 [Unlicense OR MIT]
   - byteorder 1.5.0 [Unlicense OR MIT]
-  - jiff 0.2.46 [Unlicense OR MIT]
-  - jiff-core 0.1.8 [Unlicense OR MIT]
+  - jiff 1.0.3 [Unlicense OR MIT]
+  - jiff-core 1.1.0 [Unlicense OR MIT]
   - memchr 2.8.3 [Unlicense OR MIT]
   - walkdir 2.5.0 [Unlicense/MIT]
 
@@ -1078,12 +1078,12 @@ Covers:
   - ref-cast-impl 1.0.27 [MIT OR Apache-2.0]
   - rustc-hash 2.1.3 [Apache-2.0 OR MIT]
   - semver 1.0.28 [MIT OR Apache-2.0]
-  - serde 1.0.229 [MIT OR Apache-2.0]
+  - serde 1.0.230 [MIT OR Apache-2.0]
   - serde-untagged 0.1.9 [MIT OR Apache-2.0]
-  - serde_core 1.0.229 [MIT OR Apache-2.0]
-  - serde_derive 1.0.229 [MIT OR Apache-2.0]
+  - serde_core 1.0.230 [MIT OR Apache-2.0]
+  - serde_derive 1.0.230 [MIT OR Apache-2.0]
   - serde_derive_internals 0.29.1 [MIT OR Apache-2.0]
-  - serde_json 1.0.154 [MIT OR Apache-2.0]
+  - serde_json 1.0.157 [MIT OR Apache-2.0]
   - serde_repr 0.1.21 [MIT OR Apache-2.0]
   - syn 2.0.119 [MIT OR Apache-2.0]
   - syn 3.0.10 [MIT OR Apache-2.0]
@@ -7448,7 +7448,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 Covers:
-  - devalue (npm) 5.9.4 [MIT]
+  - devalue (npm) 6.0.4 [MIT]
 
 ================================================================
 
@@ -17563,7 +17563,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Covers:
-  - psl 2.1.258 [MIT/Apache-2.0]
+  - psl 2.1.282 [MIT/Apache-2.0]
 
 ================================================================
 
@@ -21671,7 +21671,7 @@ Covers:
 
 ================================================================
 
-Copyright (c) 2016-2025 [Svelte Contributors](https://github.com/sveltejs/svelte/graphs/contributors)
+Copyright (c) 2016-2026 [Svelte Contributors](https://github.com/sveltejs/svelte/graphs/contributors)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -21680,7 +21680,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 Covers:
-  - svelte (npm) 5.58.0 [MIT]
+  - svelte (npm) 5.61.0 [MIT]
 
 ================================================================
 
@@ -23304,8 +23304,8 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Covers:
-  - tiny-skia 0.11.4 [BSD-3-Clause]
-  - tiny-skia-path 0.11.4 [BSD-3-Clause]
+  - tiny-skia 0.12.0 [BSD-3-Clause]
+  - tiny-skia-path 0.12.0 [BSD-3-Clause]
 
 ================================================================
 
