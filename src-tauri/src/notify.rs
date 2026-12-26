@@ -194,7 +194,7 @@ impl NotificationManager {
 
 /// Minutes since local midnight (`0..1440`) for DND schedule evaluation.
 pub fn local_minute_of_day() -> u16 {
-    let now = jiff::Zoned::now();
+    let now = jiff::ZonedDateTime::now();
     u16::try_from(i16::from(now.hour()) * 60 + i16::from(now.minute())).unwrap_or(0)
 }
 
