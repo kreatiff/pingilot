@@ -11,19 +11,19 @@
   },
   "dependencies": {
     "@iconify-json/logos": "^1.2.21",
-    "@iconify-json/simple-icons": "^1.2.105",
-    "@iconify-json/tabler": "^1.2.51",
-    "@tabler/icons": "^3.58.0",
+    "@iconify-json/simple-icons": "^1.2.107",
+    "@iconify-json/tabler": "^1.2.53",
+    "@tabler/icons": "^3.60.0",
     "@tauri-apps/api": "^2.13.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tsconfig/svelte": "^5.0.9",
     "jsdom": "^31.3.0",
-    "svelte": "^5.61.0",
-    "svelte-check": "^4.8.0",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.1",
     "typescript": "^6.0.3",
-    "vite": "^8.4.2",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
 }
